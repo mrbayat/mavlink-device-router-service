@@ -1,4 +1,4 @@
-listen: 127.0.0.1:5760
+listen: 127.0.0.1:5761
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem

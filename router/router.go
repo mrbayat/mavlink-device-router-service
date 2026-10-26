@@ -24,6 +24,8 @@ type Router struct {
 	byDevice map[string]uint32
 	byGCS    map[string]uint32
 	nextSess uint32
+	drops    uint64
+	log      logger
 }
 
 type session struct {
@@ -32,9 +34,12 @@ type session struct {
 	gcsID    string
 }
 
+// Option configures a Router.
+type Option func(*Router)
+
 // New builds a router that has TLS materials but no policy until Apply.
-func New(cert tls.Certificate, clientCAs *x509.CertPool) *Router {
-	return &Router{
+func New(cert tls.Certificate, clientCAs *x509.CertPool, opts ...Option) *Router {
+	r := &Router{
 		tls: &tls.Config{
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{cert},
@@ -47,6 +52,10 @@ func New(cert tls.Certificate, clientCAs *x509.CertPool) *Router {
 		byDevice: make(map[string]uint32),
 		byGCS:    make(map[string]uint32),
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Listen starts accepting connections on addr. A valid policy may be applied later.
@@ -105,7 +114,7 @@ func (r *Router) Apply(f *File) {
 		}
 	}
 	for _, s := range revoked {
-		r.freeSessionLocked(s.id)
+		r.freeSessionLocked(s.id, "revoked")
 	}
 	r.mu.Unlock()
 	for _, s := range revoked {
@@ -241,6 +250,7 @@ func (r *Router) openSession(ep *endpoint, deviceID string) {
 		return
 	}
 	_ = ep.write(tunnel.SessionOK{Session: sid, DeviceID: deviceID})
+	r.log.event("event", "session_open", "device", deviceID, "gcs", ep.ident.ID, "session", formatUint(sid))
 }
 
 func (r *Router) tryOpen(gcsID, deviceID string) (uint32, tunnel.DenyReason) {
@@ -274,9 +284,12 @@ func (r *Router) forward(ep *endpoint, d tunnel.Data) {
 	peer, outSess := r.forwardPeerLocked(ep, d.Session)
 	r.mu.Unlock()
 	if peer == nil {
+		r.addDrop()
 		return
 	}
-	_ = peer.write(tunnel.Data{Session: outSess, Payload: append([]byte(nil), d.Payload...)})
+	if err := peer.write(tunnel.Data{Session: outSess, Payload: append([]byte(nil), d.Payload...)}); err != nil {
+		r.addDrop()
+	}
 }
 
 func (r *Router) forwardPeerLocked(ep *endpoint, inSess uint32) (*endpoint, uint32) {
@@ -338,14 +351,14 @@ func (r *Router) dropConnLocked(ep *endpoint) {
 		delete(r.byFP, ep.ident.Fingerprint)
 	}
 	if sid, ok := r.byDevice[ep.ident.ID]; ok {
-		r.freeSessionLocked(sid)
+		r.freeSessionLocked(sid, "disconnect")
 	}
 	if sid, ok := r.byGCS[ep.ident.ID]; ok {
-		r.freeSessionLocked(sid)
+		r.freeSessionLocked(sid, "disconnect")
 	}
 }
 
-func (r *Router) freeSessionLocked(sid uint32) {
+func (r *Router) freeSessionLocked(sid uint32, reason string) {
 	s, ok := r.sessions[sid]
 	if !ok {
 		return
@@ -353,6 +366,7 @@ func (r *Router) freeSessionLocked(sid uint32) {
 	delete(r.sessions, sid)
 	delete(r.byDevice, s.deviceID)
 	delete(r.byGCS, s.gcsID)
+	r.log.event("event", "session_close", "device", s.deviceID, "gcs", s.gcsID, "reason", reason)
 }
 
 func (r *Router) allocSessionLocked() uint32 {

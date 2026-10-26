@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
+
+const statusPeriod = 10 * time.Second
 
 // Run loads path, applies it, then listens until SIGINT or SIGTERM.
 // SIGHUP reloads the same path. An unusable initial file does not listen.
@@ -23,7 +26,7 @@ func Run(path string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	r := New(cert, pool)
+	r := New(cert, pool, WithLog(stderr))
 	r.Apply(f)
 	if err := r.Listen(f.Listen); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -41,10 +44,40 @@ func Run(path string, stderr io.Writer) int {
 		}
 	}()
 
+	return runUntilSignal(stderr, r.Stats)
+}
+
+func runUntilSignal(stderr io.Writer, stats func() Stats) int {
+	done := make(chan struct{})
+	defer close(done)
+	go watchStatus(done, stderr, func() string { return FormatStatus(stats()) })
+
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	return 0
+}
+
+func watchStatus(stop <-chan struct{}, stderr io.Writer, line func() string) {
+	if stderr == nil {
+		return
+	}
+	write := func() { _, _ = io.WriteString(stderr, line()) }
+	tick := time.NewTicker(statusPeriod)
+	defer tick.Stop()
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	defer signal.Stop(usr1)
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+			write()
+		case <-usr1:
+			write()
+		}
+	}
 }
 
 func loadTLS(f *File) (tls.Certificate, *x509.CertPool, error) {
