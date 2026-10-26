@@ -1,0 +1,40 @@
+package router
+
+import (
+	"net"
+	"sync"
+
+	"mavlink-device-router-service/mtls"
+	"mavlink-device-router-service/tunnel"
+)
+
+type endpoint struct {
+	ident mtls.Identity
+	conn  net.Conn
+	wmu   sync.Mutex
+}
+
+func newEndpoint(ident mtls.Identity, conn net.Conn) *endpoint {
+	return &endpoint{ident: ident, conn: conn}
+}
+
+func (ep *endpoint) deny(reason tunnel.DenyReason) {
+	_ = ep.write(tunnel.SessionDeny{Reason: reason})
+}
+
+func (ep *endpoint) write(msg tunnel.Message) error {
+	wire, err := tunnel.Encode(msg)
+	if err != nil {
+		return err
+	}
+	ep.wmu.Lock()
+	defer ep.wmu.Unlock()
+	for len(wire) > 0 {
+		n, err := ep.conn.Write(wire)
+		if err != nil {
+			return err
+		}
+		wire = wire[n:]
+	}
+	return nil
+}

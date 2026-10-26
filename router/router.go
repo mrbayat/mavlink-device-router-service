@@ -1,0 +1,383 @@
+// Package router combines mTLS identity, file grants, and bidirectional DATA.
+package router
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"net"
+	"sync"
+
+	"mavlink-device-router-service/mtls"
+	"mavlink-device-router-service/tunnel"
+)
+
+// Router accepts Tunnel clients over mTLS and forwards DATA for granted pairs.
+type Router struct {
+	tls *tls.Config
+
+	mu       sync.Mutex
+	policy   *File
+	ln       net.Listener
+	conns    map[string]*endpoint
+	byFP     map[string]*endpoint
+	sessions map[uint32]*session
+	byDevice map[string]uint32
+	byGCS    map[string]uint32
+	nextSess uint32
+}
+
+type session struct {
+	id       uint32
+	deviceID string
+	gcsID    string
+}
+
+// New builds a router that has TLS materials but no policy until Apply.
+func New(cert tls.Certificate, clientCAs *x509.CertPool) *Router {
+	return &Router{
+		tls: &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+			ClientCAs:    clientCAs,
+		},
+		conns:    make(map[string]*endpoint),
+		byFP:     make(map[string]*endpoint),
+		sessions: make(map[uint32]*session),
+		byDevice: make(map[string]uint32),
+		byGCS:    make(map[string]uint32),
+	}
+}
+
+// Listen starts accepting connections on addr. A valid policy may be applied later.
+func (r *Router) Listen(addr string) error {
+	ln, err := tls.Listen("tcp", addr, r.tls)
+	if err != nil {
+		return err
+	}
+	r.ln = ln
+	go r.acceptLoop()
+	return nil
+}
+
+// Addr is the bound listen address.
+func (r *Router) Addr() net.Addr {
+	if r.ln == nil {
+		return nil
+	}
+	return r.ln.Addr()
+}
+
+// Close stops the listener and every connection.
+func (r *Router) Close() error {
+	var err error
+	if r.ln != nil {
+		err = r.ln.Close()
+	}
+	r.mu.Lock()
+	conns := make([]net.Conn, 0, len(r.conns))
+	for _, ep := range r.conns {
+		conns = append(conns, ep.conn)
+	}
+	r.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return err
+}
+
+// Connected reports whether id has a live accepted connection.
+func (r *Router) Connected(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.conns[id]
+	return ok
+}
+
+// Apply replaces the current policy and revokes sessions whose grant is gone.
+func (r *Router) Apply(f *File) {
+	var revoked []*session
+	r.mu.Lock()
+	r.policy = f
+	for _, s := range r.sessions {
+		if !f.hasGrant(s.deviceID, s.gcsID) {
+			revoked = append(revoked, s)
+		}
+	}
+	for _, s := range revoked {
+		r.freeSessionLocked(s.id)
+	}
+	r.mu.Unlock()
+	for _, s := range revoked {
+		r.sendRevoked(s.gcsID)
+	}
+}
+
+// Reload loads path with the same function as startup.
+// An invalid file leaves the last valid policy in place.
+func (r *Router) Reload(path string) error {
+	f, err := Load(path)
+	if err != nil {
+		return err
+	}
+	r.Apply(f)
+	return nil
+}
+
+func (r *Router) sendRevoked(gcsID string) {
+	r.mu.Lock()
+	gcs := r.conns[gcsID]
+	r.mu.Unlock()
+	if gcs != nil {
+		_ = gcs.write(tunnel.Close{Reason: tunnel.CloseRevoked})
+	}
+}
+
+func (r *Router) acceptLoop() {
+	for {
+		conn, err := r.ln.Accept()
+		if err != nil {
+			return
+		}
+		go r.handle(conn)
+	}
+}
+
+func (r *Router) handle(conn net.Conn) {
+	defer conn.Close()
+
+	fp, ok := r.lookupPeer(conn)
+	if !ok {
+		return
+	}
+	rd := tunnel.NewReader(conn)
+	ident, ok := r.readHello(rd, fp)
+	if !ok {
+		return
+	}
+
+	ep := newEndpoint(ident, conn)
+	r.attach(ep)
+	defer r.detach(ep)
+
+	for {
+		msg, err := rd.ReadMessage()
+		if err != nil {
+			return
+		}
+		r.dispatch(ep, msg)
+	}
+}
+
+func (r *Router) currentPolicy() *File {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.policy
+}
+
+func (r *Router) lookupPeer(conn net.Conn) (string, bool) {
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		return "", false
+	}
+	if err := tlsConn.Handshake(); err != nil {
+		return "", false
+	}
+	certs := tlsConn.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return "", false
+	}
+	fp := mtls.Fingerprint(certs[0])
+	policy := r.currentPolicy()
+	if policy == nil {
+		return fp, true
+	}
+	_, ok = policy.Idents[fp]
+	return fp, ok
+}
+
+func (r *Router) readHello(rd *tunnel.Reader, fp string) (mtls.Identity, bool) {
+	msg, err := rd.ReadMessage()
+	if err != nil {
+		return mtls.Identity{}, false
+	}
+	hello, ok := msg.(tunnel.Hello)
+	if !ok || hello.ID == "" {
+		return mtls.Identity{}, false
+	}
+	role := roleOf(hello.Role)
+	if role == "" {
+		return mtls.Identity{}, false
+	}
+
+	policy := r.currentPolicy()
+	if policy == nil {
+		return mtls.Identity{ID: hello.ID, Role: role, Fingerprint: fp}, true
+	}
+	got, ok := policy.Idents[fp]
+	if !ok || !helloMatches(hello, got) {
+		return mtls.Identity{}, false
+	}
+	return got, true
+}
+
+func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
+	switch m := msg.(type) {
+	case tunnel.OpenSession:
+		r.openSession(ep, m.DeviceID)
+	case tunnel.Data:
+		r.forward(ep, m)
+	}
+}
+
+func (r *Router) openSession(ep *endpoint, deviceID string) {
+	if ep.ident.Role != mtls.RoleGCS {
+		ep.deny(tunnel.DenyBadRequest)
+		return
+	}
+	sid, reason := r.tryOpen(ep.ident.ID, deviceID)
+	if reason != 0 {
+		ep.deny(reason)
+		return
+	}
+	_ = ep.write(tunnel.SessionOK{Session: sid, DeviceID: deviceID})
+}
+
+func (r *Router) tryOpen(gcsID, deviceID string) (uint32, tunnel.DenyReason) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.policy == nil {
+		return 0, tunnel.DenyPolicyUnavailable
+	}
+	devIdent, known := r.policy.ByID[deviceID]
+	if !known || devIdent.Role != mtls.RoleDevice || !r.policy.hasGrant(deviceID, gcsID) {
+		return 0, tunnel.DenyUnauthorized
+	}
+	dev, online := r.conns[deviceID]
+	if !online || dev.ident.Role != mtls.RoleDevice {
+		return 0, tunnel.DenyDeviceOffline
+	}
+	_, deviceTaken := r.byDevice[deviceID]
+	_, gcsTaken := r.byGCS[gcsID]
+	if deviceTaken || gcsTaken {
+		return 0, tunnel.DenyBadRequest
+	}
+	sid := r.allocSessionLocked()
+	r.sessions[sid] = &session{id: sid, deviceID: deviceID, gcsID: gcsID}
+	r.byDevice[deviceID] = sid
+	r.byGCS[gcsID] = sid
+	return sid, 0
+}
+
+func (r *Router) forward(ep *endpoint, d tunnel.Data) {
+	r.mu.Lock()
+	peer, outSess := r.forwardPeerLocked(ep, d.Session)
+	r.mu.Unlock()
+	if peer == nil {
+		return
+	}
+	_ = peer.write(tunnel.Data{Session: outSess, Payload: append([]byte(nil), d.Payload...)})
+}
+
+func (r *Router) forwardPeerLocked(ep *endpoint, inSess uint32) (*endpoint, uint32) {
+	switch ep.ident.Role {
+	case mtls.RoleDevice:
+		sid, ok := r.byDevice[ep.ident.ID]
+		if !ok || inSess != 0 {
+			return nil, 0
+		}
+		s := r.sessions[sid]
+		return r.conns[s.gcsID], s.id
+	case mtls.RoleGCS:
+		sid, ok := r.byGCS[ep.ident.ID]
+		if !ok {
+			return nil, 0
+		}
+		s := r.sessions[sid]
+		if inSess != s.id {
+			return nil, 0
+		}
+		return r.conns[s.deviceID], 0
+	default:
+		return nil, 0
+	}
+}
+
+func (r *Router) attach(ep *endpoint) {
+	var olds []*endpoint
+	r.mu.Lock()
+	if old := r.byFP[ep.ident.Fingerprint]; old != nil && old != ep {
+		r.dropConnLocked(old)
+		olds = append(olds, old)
+	}
+	if old := r.conns[ep.ident.ID]; old != nil && old != ep {
+		r.dropConnLocked(old)
+		olds = append(olds, old)
+	}
+	r.byFP[ep.ident.Fingerprint] = ep
+	r.conns[ep.ident.ID] = ep
+	r.mu.Unlock()
+	for _, old := range olds {
+		_ = old.conn.Close()
+	}
+}
+
+func (r *Router) detach(ep *endpoint) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conns[ep.ident.ID] == ep {
+		r.dropConnLocked(ep)
+	}
+}
+
+func (r *Router) dropConnLocked(ep *endpoint) {
+	if r.conns[ep.ident.ID] == ep {
+		delete(r.conns, ep.ident.ID)
+	}
+	if r.byFP[ep.ident.Fingerprint] == ep {
+		delete(r.byFP, ep.ident.Fingerprint)
+	}
+	if sid, ok := r.byDevice[ep.ident.ID]; ok {
+		r.freeSessionLocked(sid)
+	}
+	if sid, ok := r.byGCS[ep.ident.ID]; ok {
+		r.freeSessionLocked(sid)
+	}
+}
+
+func (r *Router) freeSessionLocked(sid uint32) {
+	s, ok := r.sessions[sid]
+	if !ok {
+		return
+	}
+	delete(r.sessions, sid)
+	delete(r.byDevice, s.deviceID)
+	delete(r.byGCS, s.gcsID)
+}
+
+func (r *Router) allocSessionLocked() uint32 {
+	for {
+		r.nextSess++
+		if r.nextSess == 0 {
+			r.nextSess = 1
+		}
+		if _, taken := r.sessions[r.nextSess]; !taken {
+			return r.nextSess
+		}
+	}
+}
+
+func helloMatches(h tunnel.Hello, id mtls.Identity) bool {
+	return h.ID == id.ID && roleOf(h.Role) == id.Role
+}
+
+func roleOf(role tunnel.Role) string {
+	switch role {
+	case tunnel.RoleDevice:
+		return mtls.RoleDevice
+	case tunnel.RoleGCS:
+		return mtls.RoleGCS
+	default:
+		return ""
+	}
+}

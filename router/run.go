@@ -1,0 +1,64 @@
+package router
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+// Run loads path, applies it, then listens until SIGINT or SIGTERM.
+// SIGHUP reloads the same path. An unusable initial file does not listen.
+func Run(path string, stderr io.Writer) int {
+	f, err := Load(path)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	cert, pool, err := loadTLS(f)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	r := New(cert, pool)
+	r.Apply(f)
+	if err := r.Listen(f.Listen); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer r.Close()
+
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		for range hup {
+			if err := r.Reload(path); err != nil {
+				fmt.Fprintln(stderr, err)
+			}
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	return 0
+}
+
+func loadTLS(f *File) (tls.Certificate, *x509.CertPool, error) {
+	cert, err := tls.LoadX509KeyPair(f.CertFile, f.KeyFile)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	pem, err := os.ReadFile(f.CAFile)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return tls.Certificate{}, nil, ErrInvalidConfig
+	}
+	return cert, pool, nil
+}
