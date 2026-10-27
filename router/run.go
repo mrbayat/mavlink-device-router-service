@@ -13,38 +13,44 @@ import (
 
 const statusPeriod = 10 * time.Second
 
-// Run loads path, applies it, then listens until SIGINT or SIGTERM.
-// SIGHUP reloads the same path. An unusable initial file does not listen.
-func Run(path string, stderr io.Writer) int {
-	f, err := Load(path)
+// Run loads settings and policy, then listens until SIGINT or SIGTERM.
+// SIGHUP reloads only the policy path. An unusable initial file does not listen.
+func Run(configPath, policyPath string, stderr io.Writer) int {
+	settings, err := LoadSettings(configPath)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	cert, pool, err := loadTLS(f)
+	policy, err := LoadPolicy(policyPath)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	cert, pool, err := loadTLS(settings)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	r := New(cert, pool, WithLog(stderr))
-	r.Apply(f)
-	if err := r.Listen(f.Listen); err != nil {
+	r.Apply(policy)
+	if err := r.Listen(settings.Listen); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	defer r.Close()
 
+	go watchReload(policyPath, stderr, r.Reload)
+	return runUntilSignal(stderr, r.Stats)
+}
+
+func watchReload(path string, stderr io.Writer, reload func(string) error) {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
-	go func() {
-		for range hup {
-			if err := r.Reload(path); err != nil {
-				fmt.Fprintln(stderr, err)
-			}
+	for range hup {
+		if err := reload(path); err != nil {
+			fmt.Fprintln(stderr, err)
 		}
-	}()
-
-	return runUntilSignal(stderr, r.Stats)
+	}
 }
 
 func runUntilSignal(stderr io.Writer, stats func() Stats) int {
@@ -80,12 +86,12 @@ func watchStatus(stop <-chan struct{}, stderr io.Writer, line func() string) {
 	}
 }
 
-func loadTLS(f *File) (tls.Certificate, *x509.CertPool, error) {
-	cert, err := tls.LoadX509KeyPair(f.CertFile, f.KeyFile)
+func loadTLS(s *Settings) (tls.Certificate, *x509.CertPool, error) {
+	cert, err := tls.LoadX509KeyPair(s.CertFile, s.KeyFile)
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
-	pem, err := os.ReadFile(f.CAFile)
+	pem, err := os.ReadFile(s.CAFile)
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}

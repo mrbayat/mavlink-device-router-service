@@ -122,10 +122,10 @@ func (r *Router) Apply(f *File) {
 	}
 }
 
-// Reload loads path with the same function as startup.
+// Reload loads a policy file. Listen, server_name, and certs stay as started.
 // An invalid file leaves the last valid policy in place.
 func (r *Router) Reload(path string) error {
-	f, err := Load(path)
+	f, err := LoadPolicy(path)
 	if err != nil {
 		return err
 	}

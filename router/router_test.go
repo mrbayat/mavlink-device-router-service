@@ -97,14 +97,12 @@ func (e *env) start(t *testing.T, apply bool, grants [][2]string) *Router {
 
 func (e *env) file(t *testing.T, grants [][2]string) *File {
 	t.Helper()
-	return e.writeFile(t, filepath.Join(t.TempDir(), "router.yaml"), grants)
+	return e.writeFile(t, filepath.Join(t.TempDir(), "policy.yaml"), grants)
 }
 
 func (e *env) writeFile(t *testing.T, path string, grants [][2]string) *File {
 	t.Helper()
 	var b string
-	b += fmt.Sprintf("listen: 127.0.0.1:0\nserver_name: %s\n", serverDNS)
-	b += fmt.Sprintf("ca_file: %s\ncert_file: %s\nkey_file: %s\n", e.caFile, e.crt, e.key)
 	b += "identities:\n"
 	for id, fp := range e.fps {
 		b += fmt.Sprintf("  - id: %s\n    role: %s\n    fingerprint: %s\n", id, e.roles[id], fp)
@@ -119,7 +117,7 @@ func (e *env) writeFile(t *testing.T, path string, grants [][2]string) *File {
 	if err := os.WriteFile(path, []byte(b), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f, err := Load(path)
+	f, err := LoadPolicy(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +326,7 @@ func TestReloadBrokenYAMLKeepsPolicy(t *testing.T) {
 		idRec{"device-a", mtls.RoleDevice},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
-	path := filepath.Join(t.TempDir(), "router.yaml")
+	path := filepath.Join(t.TempDir(), "policy.yaml")
 	e.writeFile(t, path, [][2]string{{"device-a", "gcs-a"}})
 	r := e.start(t, false, nil)
 	if err := r.Reload(path); err != nil {
@@ -350,7 +348,7 @@ func TestReloadRemovedGrantRevokesSession(t *testing.T) {
 		idRec{"device-a", mtls.RoleDevice},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
-	path := filepath.Join(t.TempDir(), "router.yaml")
+	path := filepath.Join(t.TempDir(), "policy.yaml")
 	e.writeFile(t, path, [][2]string{{"device-a", "gcs-a"}})
 	r := e.start(t, false, nil)
 	if err := r.Reload(path); err != nil {
@@ -452,13 +450,16 @@ func TestExampleConfigShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// package dir is router/; example lives at repo configs/
-	path := filepath.Join(root, "..", "configs", "router.example.yaml")
-	f, err := Load(path)
+	// package dir is router/; examples live at repo configs/
+	settings, err := LoadSettings(filepath.Join(root, "..", "configs", "router.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Listen == "" || len(f.Idents) != 2 || len(f.Grants) != 1 {
-		t.Fatalf("example = listen %q idents %d grants %d", f.Listen, len(f.Idents), len(f.Grants))
+	policy, err := LoadPolicy(filepath.Join(root, "..", "configs", "policy.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Listen == "" || len(policy.Idents) != 2 || len(policy.Grants) != 1 {
+		t.Fatalf("example = listen %q idents %d grants %d", settings.Listen, len(policy.Idents), len(policy.Grants))
 	}
 }

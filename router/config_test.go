@@ -8,7 +8,6 @@ import (
 )
 
 func TestLoadRejectsInvalidFiles(t *testing.T) {
-	dir := t.TempDir()
 	okIdent := `
 identities:
   - id: device-a
@@ -18,53 +17,65 @@ identities:
     role: gcs
     fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 `
-	base := `
+	settings := `
 listen: 127.0.0.1:5760
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + okIdent + `
+`
+	policy := okIdent + `
 grants:
   - device: device-a
     gcs: gcs-a
     mode: full-duplex
 `
-	if _, err := parse([]byte(base)); err != nil {
+	if _, err := parseSettings([]byte(settings)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parsePolicy([]byte(policy)); err != nil {
 		t.Fatal(err)
 	}
 
-	cases := []string{
-		`{`,
-		strings.Replace(base, "listen: 127.0.0.1:5760", "listen: \"\"", 1),
-		strings.Replace(base, "ca_file: ca.pem", "ca_file: \"\"", 1),
-		strings.Replace(base, "  - id: device-a", "  - id: \"\"", 1),
-		strings.Replace(base, "    role: device", "    role: router", 1),
-		strings.Replace(base, "mode: full-duplex", "mode: read-only", 1),
-		strings.Replace(base, "device: device-a", "device: missing", 1),
-		strings.Replace(base, "gcs: gcs-a", "gcs: device-a", 1),
+	combined := settings + policy
+	if _, err := parseSettings([]byte(combined)); err == nil {
+		t.Fatal("combined file accepted as settings")
 	}
-	for i, raw := range cases {
-		if _, err := parse([]byte(raw)); err == nil {
-			t.Fatalf("case %d accepted", i)
+	if _, err := parsePolicy([]byte(combined)); err == nil {
+		t.Fatal("combined file accepted as policy")
+	}
+
+	for i, raw := range []string{
+		`{`,
+		strings.Replace(settings, "listen: 127.0.0.1:5760", "listen: \"\"", 1),
+		strings.Replace(settings, "ca_file: ca.pem", "ca_file: \"\"", 1),
+	} {
+		if _, err := parseSettings([]byte(raw)); err == nil {
+			t.Fatalf("settings case %d accepted", i)
+		}
+	}
+	for i, raw := range []string{
+		strings.Replace(policy, "  - id: device-a", "  - id: \"\"", 1),
+		strings.Replace(policy, "    role: device", "    role: router", 1),
+		strings.Replace(policy, "mode: full-duplex", "mode: read-only", 1),
+		strings.Replace(policy, "device: device-a", "device: missing", 1),
+		strings.Replace(policy, "gcs: gcs-a", "gcs: device-a", 1),
+	} {
+		if _, err := parsePolicy([]byte(raw)); err == nil {
+			t.Fatalf("policy case %d accepted", i)
 		}
 	}
 
-	path := filepath.Join(dir, "missing.yaml")
-	if _, err := Load(path); err == nil {
-		t.Fatal("missing file accepted")
+	dir := t.TempDir()
+	if _, err := LoadSettings(filepath.Join(dir, "missing.yaml")); err == nil {
+		t.Fatal("missing settings accepted")
+	}
+	if _, err := LoadPolicy(filepath.Join(dir, "missing.yaml")); err == nil {
+		t.Fatal("missing policy accepted")
 	}
 
-	zeroGrants := `
-listen: 127.0.0.1:0
-server_name: router.local
-ca_file: ca.pem
-cert_file: server.pem
-key_file: server.key
-` + okIdent + `
-grants: []
-`
-	f, err := parse([]byte(zeroGrants))
+	zero := okIdent + "grants: []\n"
+	f, err := parsePolicy([]byte(zero))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,13 +93,11 @@ server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-identities: []
-grants: []
 `
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f, err := Load(path)
+	f, err := LoadSettings(path)
 	if err != nil {
 		t.Fatal(err)
 	}
