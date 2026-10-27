@@ -9,7 +9,7 @@
 ```text
 go run ./cmd/relay-router
 go run ./cmd/migrate -cmd up
-go run ./cmd/devcert init-ca --out <dir>
+go run ./cmd/devcert init-ca --out certs
 ```
 
 تست:
