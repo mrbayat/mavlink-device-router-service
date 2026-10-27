@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -13,18 +15,38 @@ import (
 
 const modeFullDuplex = "full-duplex"
 
-// ErrInvalidConfig is a settings or policy file that cannot be applied.
+// ErrInvalidConfig is a settings, identities, or grants file that cannot be applied.
 var ErrInvalidConfig = errors.New("router: invalid config")
 
 type rawSettings struct {
-	Listen     string `yaml:"listen"`
-	ServerName string `yaml:"server_name"`
-	CAFile     string `yaml:"ca_file"`
-	CertFile   string `yaml:"cert_file"`
-	KeyFile    string `yaml:"key_file"`
+	Listen     string       `yaml:"listen"`
+	ServerName string       `yaml:"server_name"`
+	CAFile     string       `yaml:"ca_file"`
+	CertFile   string       `yaml:"cert_file"`
+	KeyFile    string       `yaml:"key_file"`
+	Kafka      *rawKafka    `yaml:"kafka"`
+	Postgres   *rawPostgres `yaml:"postgres"`
 }
 
-type rawPolicy struct {
+type rawKafka struct {
+	Enabled     bool   `yaml:"enabled"`
+	DialTimeout string `yaml:"dial_timeout"`
+}
+
+type rawPostgres struct {
+	Enabled           bool   `yaml:"enabled"`
+	Database          string `yaml:"database"`
+	SSLMode           string `yaml:"sslmode"`
+	MaxConns          int    `yaml:"max_conns"`
+	MinConns          int    `yaml:"min_conns"`
+	MaxConnLifetime   string `yaml:"max_conn_lifetime"`
+	MaxConnIdleTime   string `yaml:"max_conn_idle_time"`
+	HealthCheckPeriod string `yaml:"health_check_period"`
+	ConnectTimeout    string `yaml:"connect_timeout"`
+	ApplicationName   string `yaml:"application_name"`
+}
+
+type rawGrants struct {
 	Grants []rawGrant `yaml:"grants"`
 }
 
@@ -47,11 +69,39 @@ type Settings struct {
 	CAFile     string
 	CertFile   string
 	KeyFile    string
+	Kafka      KafkaSettings
+	Postgres   PostgresSettings
 }
 
-// File is a validated policy: identities and grants only.
+// PostgresSettings is the Router's own pool. Secrets come from the environment.
+type PostgresSettings struct {
+	Enabled           bool
+	Host              string
+	Port              string
+	User              string
+	Password          string
+	Database          string
+	SSLMode           string
+	MaxConns          int
+	MinConns          int
+	MaxConnLifetime   time.Duration
+	MaxConnIdleTime   time.Duration
+	HealthCheckPeriod time.Duration
+	ConnectTimeout    time.Duration
+	ApplicationName   string
+}
+
+// KafkaSettings is broker reachability. Secrets come from the environment.
+type KafkaSettings struct {
+	Enabled     bool
+	DialTimeout time.Duration
+	Brokers     []string
+	Username    string
+	Password    string
+}
+
+// File is the in-memory policy: identities plus grants from the same reload.
 type File struct {
-	Path   string
 	Idents mtls.Table
 	ByID   map[string]mtls.Identity
 	Grants map[grantKey]struct{}
@@ -83,18 +133,36 @@ func LoadSettings(path string) (*Settings, error) {
 	return s, nil
 }
 
-// LoadPolicy reads the identities and grants YAML.
-func LoadPolicy(path string) (*File, error) {
+// LoadIdentities reads the identities YAML.
+func LoadIdentities(path string) (mtls.Table, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	f, err := parsePolicy(raw)
+	return parseIdentities(raw)
+}
+
+// LoadGrants reads the grants YAML against identities from the same load.
+func LoadGrants(path string, byID map[string]mtls.Identity) (map[grantKey]struct{}, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	f.Path = path
-	return f, nil
+	return parseGrants(raw, byID)
+}
+
+// LoadFiles reads identities then grants and returns one policy. It does not Apply.
+func LoadFiles(identitiesPath, grantsPath string) (*File, error) {
+	table, err := LoadIdentities(identitiesPath)
+	if err != nil {
+		return nil, err
+	}
+	ids := identitiesByID(table)
+	grants, err := LoadGrants(grantsPath, ids)
+	if err != nil {
+		return nil, err
+	}
+	return &File{Idents: table, ByID: ids, Grants: grants}, nil
 }
 
 func parseSettings(raw []byte) (*Settings, error) {
@@ -108,30 +176,139 @@ func parseSettings(raw []byte) (*Settings, error) {
 	if doc.Listen == "" || doc.CAFile == "" || doc.CertFile == "" || doc.KeyFile == "" {
 		return nil, ErrInvalidConfig
 	}
+	kafka, err := parseKafka(doc.Kafka)
+	if err != nil {
+		return nil, err
+	}
+	pg, err := parsePostgres(doc.Postgres)
+	if err != nil {
+		return nil, err
+	}
 	return &Settings{
 		Listen:     doc.Listen,
 		ServerName: doc.ServerName,
 		CAFile:     doc.CAFile,
 		CertFile:   doc.CertFile,
 		KeyFile:    doc.KeyFile,
+		Kafka:      kafka,
+		Postgres:   pg,
 	}, nil
 }
 
-func parsePolicy(raw []byte) (*File, error) {
-	if err := rejectKeys(raw, "listen", "server_name", "ca_file", "cert_file", "key_file"); err != nil {
-		return nil, err
+func parseKafka(raw *rawKafka) (KafkaSettings, error) {
+	if raw == nil || !raw.Enabled {
+		return KafkaSettings{}, nil
 	}
-	var doc rawPolicy
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	d, err := time.ParseDuration(raw.DialTimeout)
+	if err != nil || d <= 0 {
+		return KafkaSettings{}, ErrInvalidConfig
+	}
+	brokers, err := parseBrokers(os.Getenv("KAFKA_BROKERS"))
+	if err != nil {
+		return KafkaSettings{}, err
+	}
+	return KafkaSettings{
+		Enabled:     true,
+		DialTimeout: d,
+		Brokers:     brokers,
+		Username:    os.Getenv("KAFKA_USERNAME"),
+		Password:    os.Getenv("KAFKA_PASSWORD"),
+	}, nil
+}
+
+func parsePostgres(raw *rawPostgres) (PostgresSettings, error) {
+	if raw == nil || !raw.Enabled {
+		return PostgresSettings{}, nil
+	}
+	lifetime, err := parsePositiveDuration(raw.MaxConnLifetime)
+	if err != nil {
+		return PostgresSettings{}, err
+	}
+	idle, err := parsePositiveDuration(raw.MaxConnIdleTime)
+	if err != nil {
+		return PostgresSettings{}, err
+	}
+	health, err := parsePositiveDuration(raw.HealthCheckPeriod)
+	if err != nil {
+		return PostgresSettings{}, err
+	}
+	connect, err := parsePositiveDuration(raw.ConnectTimeout)
+	if err != nil {
+		return PostgresSettings{}, err
+	}
+	if strings.TrimSpace(raw.Database) == "" || strings.TrimSpace(raw.SSLMode) == "" || strings.TrimSpace(raw.ApplicationName) == "" {
+		return PostgresSettings{}, ErrInvalidConfig
+	}
+	if raw.MaxConns < 1 || raw.MinConns < 0 || raw.MinConns > raw.MaxConns {
+		return PostgresSettings{}, ErrInvalidConfig
+	}
+	host := strings.TrimSpace(os.Getenv("POSTGRES_HOST"))
+	port := strings.TrimSpace(os.Getenv("POSTGRES_PORT"))
+	user := strings.TrimSpace(os.Getenv("POSTGRES_USER"))
+	password := os.Getenv("POSTGRES_PASSWORD")
+	if host == "" || port == "" || user == "" || password == "" {
+		return PostgresSettings{}, ErrInvalidConfig
+	}
+	return PostgresSettings{
+		Enabled:           true,
+		Host:              host,
+		Port:              port,
+		User:              user,
+		Password:          password,
+		Database:          strings.TrimSpace(raw.Database),
+		SSLMode:           strings.TrimSpace(raw.SSLMode),
+		MaxConns:          raw.MaxConns,
+		MinConns:          raw.MinConns,
+		MaxConnLifetime:   lifetime,
+		MaxConnIdleTime:   idle,
+		HealthCheckPeriod: health,
+		ConnectTimeout:    connect,
+		ApplicationName:   strings.TrimSpace(raw.ApplicationName),
+	}, nil
+}
+
+func parsePositiveDuration(raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, ErrInvalidConfig
+	}
+	return d, nil
+}
+
+func parseBrokers(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, ErrInvalidConfig
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return nil, ErrInvalidConfig
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func parseIdentities(raw []byte) (mtls.Table, error) {
+	if err := rejectProcessKeys(raw, "grants"); err != nil {
+		return nil, err
 	}
 	table, err := mtls.ParseIdentities(raw)
 	if err != nil {
 		return nil, ErrInvalidConfig
 	}
-	byID := make(map[string]mtls.Identity, len(table))
-	for _, id := range table {
-		byID[id.ID] = id
+	return table, nil
+}
+
+func parseGrants(raw []byte, byID map[string]mtls.Identity) (map[grantKey]struct{}, error) {
+	if err := rejectProcessKeys(raw, "identities"); err != nil {
+		return nil, err
+	}
+	var doc rawGrants
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
 	grants := make(map[grantKey]struct{}, len(doc.Grants))
 	for _, g := range doc.Grants {
@@ -140,11 +317,15 @@ func parsePolicy(raw []byte) (*File, error) {
 		}
 		grants[grantKey{Device: g.Device, GCS: g.GCS}] = struct{}{}
 	}
-	return &File{
-		Idents: table,
-		ByID:   byID,
-		Grants: grants,
-	}, nil
+	return grants, nil
+}
+
+func identitiesByID(table mtls.Table) map[string]mtls.Identity {
+	out := make(map[string]mtls.Identity, len(table))
+	for _, id := range table {
+		out[id.ID] = id
+	}
+	return out
 }
 
 func validGrant(g rawGrant, byID map[string]mtls.Identity) bool {
@@ -154,6 +335,12 @@ func validGrant(g rawGrant, byID map[string]mtls.Identity) bool {
 	dev, okDev := byID[g.Device]
 	gcs, okGCS := byID[g.GCS]
 	return okDev && okGCS && dev.Role == mtls.RoleDevice && gcs.Role == mtls.RoleGCS
+}
+
+// rejectProcessKeys rejects settings keys plus extra (the other policy document).
+// A combined policy file is therefore invalid as identities or as grants.
+func rejectProcessKeys(raw []byte, extra string) error {
+	return rejectKeys(raw, extra, "listen", "server_name", "ca_file", "cert_file", "key_file", "kafka", "postgres")
 }
 
 func rejectKeys(raw []byte, names ...string) error {
@@ -170,13 +357,12 @@ func rejectKeys(raw []byte, names ...string) error {
 	if n.Kind != yaml.MappingNode {
 		return ErrInvalidConfig
 	}
-	forbidden := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		forbidden[name] = struct{}{}
-	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if _, ok := forbidden[n.Content[i].Value]; ok {
-			return ErrInvalidConfig
+		key := n.Content[i].Value
+		for _, name := range names {
+			if key == name {
+				return ErrInvalidConfig
+			}
 		}
 	}
 	return nil

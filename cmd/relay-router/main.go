@@ -5,16 +5,20 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/joho/godotenv"
+
 	"mavlink-device-router-service/router"
 )
 
 func main() {
+	_ = godotenv.Load()
 	config := flag.String("config", "", "router settings YAML")
-	policy := flag.String("policy", "", "router policy YAML")
+	identities := flag.String("identities", "", "router identities YAML")
+	grants := flag.String("grants", "", "router grants YAML")
 	flag.Parse()
-	if *config == "" || *policy == "" {
-		fmt.Fprintln(os.Stderr, "relay-router: --config and --policy are required")
+	if *config == "" || *identities == "" || *grants == "" {
+		fmt.Fprintln(os.Stderr, "relay-router: --config, --identities, and --grants are required")
 		os.Exit(2)
 	}
-	os.Exit(router.Run(*config, *policy, os.Stderr))
+	os.Exit(router.Run(*config, *identities, *grants, os.Stderr))
 }

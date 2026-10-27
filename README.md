@@ -7,7 +7,7 @@
 فرمان‌ها:
 
 ```text
-go run ./cmd/relay-router --config configs/router.example.yaml --policy configs/policy.example.yaml
+go run ./cmd/relay-router --config configs/router.example.yaml --identities configs/identities.example.yaml --grants configs/grants.example.yaml
 go run ./cmd/devcert init-ca --out <dir>
 ```
 

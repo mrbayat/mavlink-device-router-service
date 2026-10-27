@@ -3,3 +3,17 @@ server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
+kafka:
+  enabled: false
+  dial_timeout: 5s
+postgres:
+  enabled: false
+  database: mavlink_device_router
+  sslmode: disable
+  max_conns: 10
+  min_conns: 1
+  max_conn_lifetime: 30m
+  max_conn_idle_time: 5m
+  health_check_period: 30s
+  connect_timeout: 5s
+  application_name: mavlink-device-router-service

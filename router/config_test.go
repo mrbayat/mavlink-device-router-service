@@ -1,10 +1,13 @@
 package router
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mavlink-device-router-service/mtls"
 )
 
 func TestLoadRejectsInvalidFiles(t *testing.T) {
@@ -17,6 +20,12 @@ identities:
     role: gcs
     fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 `
+	okGrants := `
+grants:
+  - device: device-a
+    gcs: gcs-a
+    mode: full-duplex
+`
 	settings := `
 listen: 127.0.0.1:5760
 server_name: router.local
@@ -24,25 +33,27 @@ ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
 `
-	policy := okIdent + `
-grants:
-  - device: device-a
-    gcs: gcs-a
-    mode: full-duplex
-`
 	if _, err := parseSettings([]byte(settings)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parsePolicy([]byte(policy)); err != nil {
+	table, err := parseIdentities([]byte(okIdent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := identitiesByID(table)
+	if _, err := parseGrants([]byte(okGrants), ids); err != nil {
 		t.Fatal(err)
 	}
 
-	combined := settings + policy
-	if _, err := parseSettings([]byte(combined)); err == nil {
-		t.Fatal("combined file accepted as settings")
+	combined := okIdent + okGrants
+	if _, err := parseIdentities([]byte(combined)); err == nil {
+		t.Fatal("combined file accepted as identities")
 	}
-	if _, err := parsePolicy([]byte(combined)); err == nil {
-		t.Fatal("combined file accepted as policy")
+	if _, err := parseGrants([]byte(combined), ids); err == nil {
+		t.Fatal("combined file accepted as grants")
+	}
+	if _, err := parseSettings([]byte(settings + combined)); err == nil {
+		t.Fatal("combined file accepted as settings")
 	}
 
 	for i, raw := range []string{
@@ -55,14 +66,20 @@ grants:
 		}
 	}
 	for i, raw := range []string{
-		strings.Replace(policy, "  - id: device-a", "  - id: \"\"", 1),
-		strings.Replace(policy, "    role: device", "    role: router", 1),
-		strings.Replace(policy, "mode: full-duplex", "mode: read-only", 1),
-		strings.Replace(policy, "device: device-a", "device: missing", 1),
-		strings.Replace(policy, "gcs: gcs-a", "gcs: device-a", 1),
+		strings.Replace(okIdent, "  - id: device-a", "  - id: \"\"", 1),
+		strings.Replace(okIdent, "    role: device", "    role: router", 1),
 	} {
-		if _, err := parsePolicy([]byte(raw)); err == nil {
-			t.Fatalf("policy case %d accepted", i)
+		if _, err := parseIdentities([]byte(raw)); err == nil {
+			t.Fatalf("identities case %d accepted", i)
+		}
+	}
+	for i, raw := range []string{
+		strings.Replace(okGrants, "mode: full-duplex", "mode: read-only", 1),
+		strings.Replace(okGrants, "device: device-a", "device: missing", 1),
+		strings.Replace(okGrants, "gcs: gcs-a", "gcs: device-a", 1),
+	} {
+		if _, err := parseGrants([]byte(raw), ids); err == nil {
+			t.Fatalf("grants case %d accepted", i)
 		}
 	}
 
@@ -70,16 +87,22 @@ grants:
 	if _, err := LoadSettings(filepath.Join(dir, "missing.yaml")); err == nil {
 		t.Fatal("missing settings accepted")
 	}
-	if _, err := LoadPolicy(filepath.Join(dir, "missing.yaml")); err == nil {
-		t.Fatal("missing policy accepted")
+	if _, err := LoadIdentities(filepath.Join(dir, "missing.yaml")); err == nil {
+		t.Fatal("missing identities accepted")
+	}
+	if _, err := LoadGrants(filepath.Join(dir, "missing.yaml"), ids); err == nil {
+		t.Fatal("missing grants accepted")
 	}
 
-	zero := okIdent + "grants: []\n"
-	f, err := parsePolicy([]byte(zero))
+	emptyIdents, err := parseIdentities([]byte("identities: []\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Grants) != 0 {
+	emptyGrants, err := parseGrants([]byte("grants: []\n"), identitiesByID(emptyIdents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyGrants) != 0 {
 		t.Fatal("zero grants should be valid")
 	}
 }
@@ -103,5 +126,134 @@ key_file: server.key
 	}
 	if f.CAFile != filepath.Join(dir, "ca.pem") {
 		t.Fatalf("ca_file = %s", f.CAFile)
+	}
+	if f.Kafka.Enabled || f.Postgres.Enabled {
+		t.Fatal("missing kafka/postgres section must stay disabled")
+	}
+}
+
+func TestParseSettings_KafkaSection(t *testing.T) {
+	base := `
+listen: 127.0.0.1:5760
+server_name: router.local
+ca_file: ca.pem
+cert_file: server.pem
+key_file: server.key
+`
+	got, err := parseSettings([]byte(base + "kafka:\n  enabled: false\n  dial_timeout: not-a-duration\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kafka.Enabled {
+		t.Fatal("disabled kafka")
+	}
+
+	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
+	for i, extra := range []string{
+		"kafka:\n  enabled: true\n  dial_timeout: 0s\n",
+		"kafka:\n  enabled: true\n  dial_timeout: -1s\n",
+		"kafka:\n  enabled: true\n  dial_timeout: nope\n",
+		"kafka:\n  enabled: true\n",
+	} {
+		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("timeout case %d err=%v", i, err)
+		}
+	}
+
+	t.Setenv("KAFKA_BROKERS", "")
+	if _, err := parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("empty brokers err=%v", err)
+	}
+	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092,")
+	if _, err := parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("blank broker err=%v", err)
+	}
+
+	t.Setenv("KAFKA_BROKERS", " 127.0.0.1:9092 , 127.0.0.1:9093 ")
+	t.Setenv("KAFKA_USERNAME", "only-user")
+	t.Setenv("KAFKA_PASSWORD", "")
+	got, err = parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Kafka.Enabled || len(got.Kafka.Brokers) != 2 || got.Kafka.Brokers[0] != "127.0.0.1:9092" {
+		t.Fatalf("brokers=%v", got.Kafka.Brokers)
+	}
+}
+
+func TestPolicyFilesRejectKafkaKey(t *testing.T) {
+	ident := `
+identities: []
+kafka:
+  enabled: false
+`
+	if _, err := parseIdentities([]byte(ident)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("identities kafka err=%v", err)
+	}
+	if _, err := parseGrants([]byte("grants: []\nkafka:\n  enabled: false\n"), map[string]mtls.Identity{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("grants kafka err=%v", err)
+	}
+}
+
+func TestParseSettings_PostgresSection(t *testing.T) {
+	base := `
+listen: 127.0.0.1:5760
+server_name: router.local
+ca_file: ca.pem
+cert_file: server.pem
+key_file: server.key
+`
+	got, err := parseSettings([]byte(base))
+	if err != nil || got.Postgres.Enabled {
+		t.Fatalf("missing postgres: enabled=%v err=%v", got.Postgres.Enabled, err)
+	}
+	got, err = parseSettings([]byte(base + "postgres:\n  enabled: false\n  connect_timeout: nope\n"))
+	if err != nil || got.Postgres.Enabled {
+		t.Fatalf("disabled postgres err=%v", err)
+	}
+
+	valid := `
+postgres:
+  enabled: true
+  database: mavlink_device_router
+  sslmode: disable
+  max_conns: 10
+  min_conns: 1
+  max_conn_lifetime: 30m
+  max_conn_idle_time: 5m
+  health_check_period: 30s
+  connect_timeout: 5s
+  application_name: mavlink-device-router-service
+`
+	t.Setenv("POSTGRES_HOST", "127.0.0.1")
+	t.Setenv("POSTGRES_PORT", "5432")
+	t.Setenv("POSTGRES_USER", "dev")
+	t.Setenv("POSTGRES_PASSWORD", "dev")
+	for i, extra := range []string{
+		"postgres:\n  enabled: true\n  database: mavlink_device_router\n  sslmode: disable\n  max_conns: 10\n  min_conns: 1\n  max_conn_lifetime: 0s\n  max_conn_idle_time: 5m\n  health_check_period: 30s\n  connect_timeout: 5s\n  application_name: router\n",
+		"postgres:\n  enabled: true\n  database: \"\"\n  sslmode: disable\n  max_conns: 10\n  min_conns: 1\n  max_conn_lifetime: 30m\n  max_conn_idle_time: 5m\n  health_check_period: 30s\n  connect_timeout: 5s\n  application_name: router\n",
+		"postgres:\n  enabled: true\n  database: db\n  sslmode: disable\n  max_conns: 0\n  min_conns: 0\n  max_conn_lifetime: 30m\n  max_conn_idle_time: 5m\n  health_check_period: 30s\n  connect_timeout: 5s\n  application_name: router\n",
+	} {
+		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("invalid postgres case %d err=%v", i, err)
+		}
+	}
+	got, err = parseSettings([]byte(base + valid))
+	if err != nil || !got.Postgres.Enabled || got.Postgres.Database != "mavlink_device_router" {
+		t.Fatalf("valid postgres: %+v err=%v", got.Postgres, err)
+	}
+
+	p, err := openPostgres(PostgresSettings{})
+	if p != nil || err != nil {
+		t.Fatalf("disabled open: pool=%v err=%v", p, err)
+	}
+}
+
+func TestPolicyFilesRejectPostgresKey(t *testing.T) {
+	if _, err := parseIdentities([]byte("identities: []\npostgres:\n  enabled: false\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("identities postgres err=%v", err)
+	}
+	if _, err := parseGrants([]byte("grants: []\npostgres:\n  enabled: false\n"), map[string]mtls.Identity{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("grants postgres err=%v", err)
 	}
 }

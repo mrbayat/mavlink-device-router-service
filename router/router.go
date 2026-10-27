@@ -122,10 +122,10 @@ func (r *Router) Apply(f *File) {
 	}
 }
 
-// Reload loads a policy file. Listen, server_name, and certs stay as started.
-// An invalid file leaves the last valid policy in place.
-func (r *Router) Reload(path string) error {
-	f, err := LoadPolicy(path)
+// Reload reads identities and grants together and Apply once.
+// Listen, server_name, and certs stay as started. Either invalid file keeps the last policy.
+func (r *Router) Reload(identitiesPath, grantsPath string) error {
+	f, err := LoadFiles(identitiesPath, grantsPath)
 	if err != nil {
 		return err
 	}

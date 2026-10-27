@@ -5,7 +5,3 @@ identities:
   - id: gcs-a
     role: gcs
     fingerprint: 1111111111111111111111111111111111111111111111111111111111111111
-grants:
-  - device: device-a
-    gcs: gcs-a
-    mode: full-duplex

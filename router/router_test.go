@@ -97,27 +97,32 @@ func (e *env) start(t *testing.T, apply bool, grants [][2]string) *Router {
 
 func (e *env) file(t *testing.T, grants [][2]string) *File {
 	t.Helper()
-	return e.writeFile(t, filepath.Join(t.TempDir(), "policy.yaml"), grants)
+	dir := t.TempDir()
+	return e.writeFiles(t, filepath.Join(dir, "identities.yaml"), filepath.Join(dir, "grants.yaml"), grants)
 }
 
-func (e *env) writeFile(t *testing.T, path string, grants [][2]string) *File {
+func (e *env) writeFiles(t *testing.T, identitiesPath, grantsPath string, grants [][2]string) *File {
 	t.Helper()
-	var b string
-	b += "identities:\n"
+	var idents string
+	idents += "identities:\n"
 	for id, fp := range e.fps {
-		b += fmt.Sprintf("  - id: %s\n    role: %s\n    fingerprint: %s\n", id, e.roles[id], fp)
+		idents += fmt.Sprintf("  - id: %s\n    role: %s\n    fingerprint: %s\n", id, e.roles[id], fp)
 	}
-	b += "grants:\n"
+	var gbody string
+	gbody += "grants:\n"
 	if len(grants) == 0 {
-		b += "  []\n"
+		gbody += "  []\n"
 	}
 	for _, g := range grants {
-		b += fmt.Sprintf("  - device: %s\n    gcs: %s\n    mode: full-duplex\n", g[0], g[1])
+		gbody += fmt.Sprintf("  - device: %s\n    gcs: %s\n    mode: full-duplex\n", g[0], g[1])
 	}
-	if err := os.WriteFile(path, []byte(b), 0o644); err != nil {
+	if err := os.WriteFile(identitiesPath, []byte(idents), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f, err := LoadPolicy(path)
+	if err := os.WriteFile(grantsPath, []byte(gbody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := LoadFiles(identitiesPath, grantsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,18 +331,20 @@ func TestReloadBrokenYAMLKeepsPolicy(t *testing.T) {
 		idRec{"device-a", mtls.RoleDevice},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
-	path := filepath.Join(t.TempDir(), "policy.yaml")
-	e.writeFile(t, path, [][2]string{{"device-a", "gcs-a"}})
+	dir := t.TempDir()
+	idents := filepath.Join(dir, "identities.yaml")
+	grants := filepath.Join(dir, "grants.yaml")
+	e.writeFiles(t, idents, grants, [][2]string{{"device-a", "gcs-a"}})
 	r := e.start(t, false, nil)
-	if err := r.Reload(path); err != nil {
+	if err := r.Reload(idents, grants); err != nil {
 		t.Fatal(err)
 	}
 	_ = dialHello(t, r, e, "device-a", tunnel.RoleDevice)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
-	if err := os.WriteFile(path, []byte("not: [ yaml"), 0o644); err != nil {
+	if err := os.WriteFile(grants, []byte("not: [ yaml"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Reload(path); err == nil {
+	if err := r.Reload(idents, grants); err == nil {
 		t.Fatal("broken yaml succeeded")
 	}
 	openOK(t, gcs, "device-a")
@@ -348,18 +355,20 @@ func TestReloadRemovedGrantRevokesSession(t *testing.T) {
 		idRec{"device-a", mtls.RoleDevice},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
-	path := filepath.Join(t.TempDir(), "policy.yaml")
-	e.writeFile(t, path, [][2]string{{"device-a", "gcs-a"}})
+	dir := t.TempDir()
+	idents := filepath.Join(dir, "identities.yaml")
+	grants := filepath.Join(dir, "grants.yaml")
+	e.writeFiles(t, idents, grants, [][2]string{{"device-a", "gcs-a"}})
 	r := e.start(t, false, nil)
-	if err := r.Reload(path); err != nil {
+	if err := r.Reload(idents, grants); err != nil {
 		t.Fatal(err)
 	}
 	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	openOK(t, gcs, "device-a")
 
-	e.writeFile(t, path, nil)
-	if err := r.Reload(path); err != nil {
+	e.writeFiles(t, idents, grants, nil)
+	if err := r.Reload(idents, grants); err != nil {
 		t.Fatal(err)
 	}
 	msg := gcs.read(t)
@@ -451,15 +460,16 @@ func TestExampleConfigShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	// package dir is router/; examples live at repo configs/
-	settings, err := LoadSettings(filepath.Join(root, "..", "configs", "router.example.yaml"))
+	cfg := filepath.Join(root, "..", "configs")
+	settings, err := LoadSettings(filepath.Join(cfg, "router.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := LoadPolicy(filepath.Join(root, "..", "configs", "policy.example.yaml"))
+	policy, err := LoadFiles(filepath.Join(cfg, "identities.example.yaml"), filepath.Join(cfg, "grants.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.Listen == "" || len(policy.Idents) != 2 || len(policy.Grants) != 1 {
-		t.Fatalf("example = listen %q idents %d grants %d", settings.Listen, len(policy.Idents), len(policy.Grants))
+	if settings.Listen == "" || settings.Kafka.Enabled || settings.Postgres.Enabled || len(policy.Idents) != 2 || len(policy.Grants) != 1 {
+		t.Fatalf("example = listen %q kafka=%t postgres=%t idents %d grants %d", settings.Listen, settings.Kafka.Enabled, settings.Postgres.Enabled, len(policy.Idents), len(policy.Grants))
 	}
 }
