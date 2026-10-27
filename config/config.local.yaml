@@ -1,3 +1,4 @@
+environment: local
 listen: 127.0.0.1:5761
 server_name: router.local
 ca_file: ca.pem
@@ -7,7 +8,7 @@ kafka:
   enabled: false
   dial_timeout: 5s
 postgres:
-  enabled: false
+  enabled: true
   database: mavlink_device_router
   sslmode: disable
   max_conns: 10

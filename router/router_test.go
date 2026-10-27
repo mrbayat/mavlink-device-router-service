@@ -459,17 +459,17 @@ func TestExampleConfigShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// package dir is router/; examples live at repo configs/
-	cfg := filepath.Join(root, "..", "configs")
-	settings, err := LoadSettings(filepath.Join(cfg, "router.example.yaml"))
+	// package dir is router/; config.local.yaml lives at ../config
+	t.Setenv("APP_ENV", "local")
+	t.Setenv("POSTGRES_HOST", "127.0.0.1")
+	t.Setenv("POSTGRES_PORT", "5432")
+	t.Setenv("POSTGRES_USER", "dev")
+	t.Setenv("POSTGRES_PASSWORD", "dev")
+	settings, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := LoadFiles(filepath.Join(cfg, "identities.example.yaml"), filepath.Join(cfg, "grants.example.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings.Listen == "" || settings.Kafka.Enabled || settings.Postgres.Enabled || len(policy.Idents) != 2 || len(policy.Grants) != 1 {
-		t.Fatalf("example = listen %q kafka=%t postgres=%t idents %d grants %d", settings.Listen, settings.Kafka.Enabled, settings.Postgres.Enabled, len(policy.Idents), len(policy.Grants))
+	if settings.Listen == "" || settings.Kafka.Enabled || !settings.Postgres.Enabled {
+		t.Fatalf("example = listen %q kafka=%t postgres=%t", settings.Listen, settings.Kafka.Enabled, settings.Postgres.Enabled)
 	}
 }

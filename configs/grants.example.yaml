@@ -1,4 +1,0 @@
-grants:
-  - device: device-a
-    gcs: gcs-a
-    mode: full-duplex

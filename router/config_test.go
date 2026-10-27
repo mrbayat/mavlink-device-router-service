@@ -10,7 +10,30 @@ import (
 	"mavlink-device-router-service/mtls"
 )
 
+const testPostgres = `
+postgres:
+  enabled: true
+  database: mavlink_device_router
+  sslmode: disable
+  max_conns: 10
+  min_conns: 1
+  max_conn_lifetime: 30m
+  max_conn_idle_time: 5m
+  health_check_period: 30s
+  connect_timeout: 5s
+  application_name: mavlink-device-router-service
+`
+
+func setPostgresEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("POSTGRES_HOST", "127.0.0.1")
+	t.Setenv("POSTGRES_PORT", "5432")
+	t.Setenv("POSTGRES_USER", "dev")
+	t.Setenv("POSTGRES_PASSWORD", "dev")
+}
+
 func TestLoadRejectsInvalidFiles(t *testing.T) {
+	setPostgresEnv(t)
 	okIdent := `
 identities:
   - id: device-a
@@ -32,7 +55,7 @@ server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-`
+` + testPostgres
 	if _, err := parseSettings([]byte(settings)); err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +133,14 @@ key_file: server.key
 func TestLoadResolvesRelativeCertPaths(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "router.yaml")
+	setPostgresEnv(t)
 	raw := `
 listen: 127.0.0.1:0
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-`
+` + testPostgres
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -127,19 +151,20 @@ key_file: server.key
 	if f.CAFile != filepath.Join(dir, "ca.pem") {
 		t.Fatalf("ca_file = %s", f.CAFile)
 	}
-	if f.Kafka.Enabled || f.Postgres.Enabled {
-		t.Fatal("missing kafka/postgres section must stay disabled")
+	if f.Kafka.Enabled || !f.Postgres.Enabled {
+		t.Fatalf("kafka=%t postgres=%t", f.Kafka.Enabled, f.Postgres.Enabled)
 	}
 }
 
 func TestParseSettings_KafkaSection(t *testing.T) {
+	setPostgresEnv(t)
 	base := `
 listen: 127.0.0.1:5760
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-`
+` + testPostgres
 	got, err := parseSettings([]byte(base + "kafka:\n  enabled: false\n  dial_timeout: not-a-duration\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -203,28 +228,14 @@ ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
 `
-	got, err := parseSettings([]byte(base))
-	if err != nil || got.Postgres.Enabled {
-		t.Fatalf("missing postgres: enabled=%v err=%v", got.Postgres.Enabled, err)
+	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing postgres err=%v", err)
 	}
-	got, err = parseSettings([]byte(base + "postgres:\n  enabled: false\n  connect_timeout: nope\n"))
-	if err != nil || got.Postgres.Enabled {
+	if _, err := parseSettings([]byte(base + "postgres:\n  enabled: false\n  connect_timeout: nope\n")); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("disabled postgres err=%v", err)
 	}
 
-	valid := `
-postgres:
-  enabled: true
-  database: mavlink_device_router
-  sslmode: disable
-  max_conns: 10
-  min_conns: 1
-  max_conn_lifetime: 30m
-  max_conn_idle_time: 5m
-  health_check_period: 30s
-  connect_timeout: 5s
-  application_name: mavlink-device-router-service
-`
+	valid := testPostgres
 	t.Setenv("POSTGRES_HOST", "127.0.0.1")
 	t.Setenv("POSTGRES_PORT", "5432")
 	t.Setenv("POSTGRES_USER", "dev")
@@ -238,14 +249,9 @@ postgres:
 			t.Fatalf("invalid postgres case %d err=%v", i, err)
 		}
 	}
-	got, err = parseSettings([]byte(base + valid))
+	got, err := parseSettings([]byte(base + valid))
 	if err != nil || !got.Postgres.Enabled || got.Postgres.Database != "mavlink_device_router" {
 		t.Fatalf("valid postgres: %+v err=%v", got.Postgres, err)
-	}
-
-	p, err := openPostgres(PostgresSettings{})
-	if p != nil || err != nil {
-		t.Fatalf("disabled open: pool=%v err=%v", p, err)
 	}
 }
 

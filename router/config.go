@@ -19,13 +19,14 @@ const modeFullDuplex = "full-duplex"
 var ErrInvalidConfig = errors.New("router: invalid config")
 
 type rawSettings struct {
-	Listen     string       `yaml:"listen"`
-	ServerName string       `yaml:"server_name"`
-	CAFile     string       `yaml:"ca_file"`
-	CertFile   string       `yaml:"cert_file"`
-	KeyFile    string       `yaml:"key_file"`
-	Kafka      *rawKafka    `yaml:"kafka"`
-	Postgres   *rawPostgres `yaml:"postgres"`
+	Environment string       `yaml:"environment"`
+	Listen      string       `yaml:"listen"`
+	ServerName  string       `yaml:"server_name"`
+	CAFile      string       `yaml:"ca_file"`
+	CertFile    string       `yaml:"cert_file"`
+	KeyFile     string       `yaml:"key_file"`
+	Kafka       *rawKafka    `yaml:"kafka"`
+	Postgres    *rawPostgres `yaml:"postgres"`
 }
 
 type rawKafka struct {
@@ -63,14 +64,15 @@ type grantKey struct {
 
 // Settings is the process listen address and TLS material paths.
 type Settings struct {
-	Path       string
-	Listen     string
-	ServerName string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
-	Kafka      KafkaSettings
-	Postgres   PostgresSettings
+	Path        string
+	Environment string
+	Listen      string
+	ServerName  string
+	CAFile      string
+	CertFile    string
+	KeyFile     string
+	Kafka       KafkaSettings
+	Postgres    PostgresSettings
 }
 
 // PostgresSettings is the Router's own pool. Secrets come from the environment.
@@ -185,13 +187,14 @@ func parseSettings(raw []byte) (*Settings, error) {
 		return nil, err
 	}
 	return &Settings{
-		Listen:     doc.Listen,
-		ServerName: doc.ServerName,
-		CAFile:     doc.CAFile,
-		CertFile:   doc.CertFile,
-		KeyFile:    doc.KeyFile,
-		Kafka:      kafka,
-		Postgres:   pg,
+		Environment: doc.Environment,
+		Listen:      doc.Listen,
+		ServerName:  doc.ServerName,
+		CAFile:      doc.CAFile,
+		CertFile:    doc.CertFile,
+		KeyFile:     doc.KeyFile,
+		Kafka:       kafka,
+		Postgres:    pg,
 	}, nil
 }
 
@@ -218,7 +221,7 @@ func parseKafka(raw *rawKafka) (KafkaSettings, error) {
 
 func parsePostgres(raw *rawPostgres) (PostgresSettings, error) {
 	if raw == nil || !raw.Enabled {
-		return PostgresSettings{}, nil
+		return PostgresSettings{}, ErrInvalidConfig
 	}
 	lifetime, err := parsePositiveDuration(raw.MaxConnLifetime)
 	if err != nil {

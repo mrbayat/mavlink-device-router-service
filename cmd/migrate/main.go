@@ -12,25 +12,18 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/joho/godotenv"
 
 	"mavlink-device-router-service/router"
 )
 
 func main() {
-	_ = godotenv.Load()
 	var (
-		configPath     = flag.String("config", "", "router settings YAML")
 		migrationsPath = flag.String("path", "file://migrations", "migrations source URL")
 		command        = flag.String("cmd", "up", "command: up | down | goto | version | force")
 		arg            = flag.String("arg", "", "command argument")
 	)
 	flag.Parse()
-	if *configPath == "" {
-		fmt.Fprintln(os.Stderr, "migrate: --config is required")
-		os.Exit(2)
-	}
-	cfg, err := router.LoadSettings(*configPath)
+	cfg, err := router.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err)
 		os.Exit(1)
@@ -104,7 +97,7 @@ func postgresDSN(cfg *router.Settings) string {
 }
 
 func usageAndExit() {
-	fmt.Fprintln(os.Stderr, "Usage: go run ./cmd/migrate --config <file> -cmd <up|down|goto|version|force> [-arg N] [-path file://migrations]")
+	fmt.Fprintln(os.Stderr, "Usage: go run ./cmd/migrate -cmd <up|down|goto|version|force> [-arg N] [-path file://migrations]")
 	os.Exit(2)
 }
 

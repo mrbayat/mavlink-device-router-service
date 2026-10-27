@@ -17,53 +17,39 @@ import (
 
 const statusPeriod = 10 * time.Second
 
-// Run loads settings, then either files or the last applied policy, and listens until SIGINT or SIGTERM.
-func Run(configPath, identitiesPath, grantsPath string, stderr io.Writer) int {
-	settings, err := LoadSettings(configPath)
+// Run loads settings and the last applied policy, then listens until SIGINT or SIGTERM.
+func Run(stderr io.Writer) int {
+	settings, err := Load()
 	if err != nil {
 		return fail(stderr, err)
 	}
-
-	var files *File
-	if !settings.Postgres.Enabled {
-		files, err = LoadFiles(identitiesPath, grantsPath)
-		if err != nil {
-			return fail(stderr, err)
-		}
-	}
-
 	cert, pool, err := loadTLS(settings)
 	if err != nil {
 		return fail(stderr, err)
 	}
 	r := New(cert, pool, WithLog(stderr))
 
+	fmt.Fprintln(stderr, "postgres enabled")
 	pg, err := openPostgres(settings.Postgres)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if settings.Postgres.Enabled {
-		fmt.Fprintln(stderr, "postgres enabled")
-		store := postgres.NewStore(pg)
-		rec, ok, err := store.Load(context.Background())
+	store := postgres.NewStore(pg)
+	rec, ok, err := store.Load(context.Background())
+	if err != nil {
+		pg.Close()
+		return fail(stderr, err)
+	}
+	if !ok {
+		fmt.Fprintln(stderr, "postgres policy empty")
+	} else {
+		file, err := fileFromRecord(rec)
 		if err != nil {
 			pg.Close()
 			return fail(stderr, err)
 		}
-		if !ok {
-			fmt.Fprintln(stderr, "postgres policy empty")
-		} else {
-			file, err := fileFromRecord(rec)
-			if err != nil {
-				pg.Close()
-				return fail(stderr, err)
-			}
-			r.Apply(file)
-			fmt.Fprintf(stderr, "postgres policy revision=%d\n", rec.Revision)
-		}
-	} else {
-		fmt.Fprintln(stderr, "postgres disabled")
-		r.Apply(files)
+		r.Apply(file)
+		fmt.Fprintf(stderr, "postgres policy revision=%d\n", rec.Revision)
 	}
 
 	var kc *kafka.Client
@@ -84,30 +70,20 @@ func Run(configPath, identitiesPath, grantsPath string, stderr io.Writer) int {
 		if kc != nil {
 			_ = kc.Close()
 		}
-		if pg != nil {
-			pg.Close()
-		}
+		pg.Close()
 		return fail(stderr, err)
 	}
 
-	if !settings.Postgres.Enabled {
-		go watchReload(r, identitiesPath, grantsPath, stderr)
-	}
 	code := runUntilSignal(stderr, r.Stats)
 	if kc != nil {
 		_ = kc.Close()
 	}
-	if pg != nil {
-		pg.Close()
-	}
+	pg.Close()
 	r.Close()
 	return code
 }
 
 func openPostgres(s PostgresSettings) (*postgres.Pool, error) {
-	if !s.Enabled {
-		return nil, nil
-	}
 	return postgres.Open(postgres.Config{
 		Host:              s.Host,
 		Port:              s.Port,
@@ -128,16 +104,6 @@ func openPostgres(s PostgresSettings) (*postgres.Pool, error) {
 func fail(stderr io.Writer, err error) int {
 	fmt.Fprintln(stderr, err)
 	return 1
-}
-
-func watchReload(r *Router, identitiesPath, grantsPath string, stderr io.Writer) {
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	for range hup {
-		if err := r.Reload(identitiesPath, grantsPath); err != nil {
-			fmt.Fprintln(stderr, err)
-		}
-	}
 }
 
 func runUntilSignal(stderr io.Writer, stats func() Stats) int {
