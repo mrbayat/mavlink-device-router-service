@@ -24,6 +24,14 @@ postgres:
   application_name: mavlink-device-router-service
 `
 
+const testKafka = `
+kafka:
+  enabled: true
+  dial_timeout: 5s
+  policy_topic: mavlink.router.policy.events
+  group_id: mavlink-device-router-test
+`
+
 func setPostgresEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("POSTGRES_HOST", "127.0.0.1")
@@ -32,8 +40,16 @@ func setPostgresEnv(t *testing.T) {
 	t.Setenv("POSTGRES_PASSWORD", "dev")
 }
 
+func setKafkaEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
+	t.Setenv("KAFKA_USERNAME", "")
+	t.Setenv("KAFKA_PASSWORD", "")
+}
+
 func TestLoadRejectsInvalidFiles(t *testing.T) {
 	setPostgresEnv(t)
+	setKafkaEnv(t)
 	okIdent := `
 identities:
   - id: device-a
@@ -55,7 +71,7 @@ server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testPostgres
+` + testKafka + testPostgres
 	if _, err := parseSettings([]byte(settings)); err != nil {
 		t.Fatal(err)
 	}
@@ -134,13 +150,14 @@ func TestLoadResolvesRelativeCertPaths(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "router.yaml")
 	setPostgresEnv(t)
+	setKafkaEnv(t)
 	raw := `
 listen: 127.0.0.1:0
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testPostgres
+` + testKafka + testPostgres
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +168,7 @@ key_file: server.key
 	if f.CAFile != filepath.Join(dir, "ca.pem") {
 		t.Fatalf("ca_file = %s", f.CAFile)
 	}
-	if f.Kafka.Enabled || !f.Postgres.Enabled {
+	if !f.Kafka.Enabled || !f.Postgres.Enabled {
 		t.Fatalf("kafka=%t postgres=%t", f.Kafka.Enabled, f.Postgres.Enabled)
 	}
 }
@@ -165,44 +182,49 @@ ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
 ` + testPostgres
-	got, err := parseSettings([]byte(base + "kafka:\n  enabled: false\n  dial_timeout: not-a-duration\n"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing kafka err=%v", err)
 	}
-	if got.Kafka.Enabled {
-		t.Fatal("disabled kafka")
+	if _, err := parseSettings([]byte(base + "kafka:\n  enabled: false\n  dial_timeout: not-a-duration\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("disabled kafka err=%v", err)
 	}
 
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
 	for i, extra := range []string{
-		"kafka:\n  enabled: true\n  dial_timeout: 0s\n",
-		"kafka:\n  enabled: true\n  dial_timeout: -1s\n",
-		"kafka:\n  enabled: true\n  dial_timeout: nope\n",
-		"kafka:\n  enabled: true\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 0s\n  policy_topic: t\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: -1s\n  policy_topic: t\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: nope\n  policy_topic: t\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: t\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: \"\"\n  group_id: g\n",
 	} {
 		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("timeout case %d err=%v", i, err)
+			t.Fatalf("invalid kafka case %d err=%v", i, err)
 		}
 	}
 
 	t.Setenv("KAFKA_BROKERS", "")
-	if _, err := parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n")); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := parseSettings([]byte(base + testKafka)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("empty brokers err=%v", err)
 	}
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092,")
-	if _, err := parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n")); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := parseSettings([]byte(base + testKafka)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("blank broker err=%v", err)
 	}
 
 	t.Setenv("KAFKA_BROKERS", " 127.0.0.1:9092 , 127.0.0.1:9093 ")
 	t.Setenv("KAFKA_USERNAME", "only-user")
 	t.Setenv("KAFKA_PASSWORD", "")
-	got, err = parseSettings([]byte(base + "kafka:\n  enabled: true\n  dial_timeout: 5s\n"))
+	got, err := parseSettings([]byte(base + testKafka))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !got.Kafka.Enabled || len(got.Kafka.Brokers) != 2 || got.Kafka.Brokers[0] != "127.0.0.1:9092" {
 		t.Fatalf("brokers=%v", got.Kafka.Brokers)
+	}
+	if got.Kafka.PolicyTopic != "mavlink.router.policy.events" || got.Kafka.GroupID != "mavlink-device-router-test" {
+		t.Fatalf("topic=%q group=%q", got.Kafka.PolicyTopic, got.Kafka.GroupID)
 	}
 }
 
@@ -221,13 +243,14 @@ kafka:
 }
 
 func TestParseSettings_PostgresSection(t *testing.T) {
+	setKafkaEnv(t)
 	base := `
 listen: 127.0.0.1:5760
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-`
+` + testKafka
 	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing postgres err=%v", err)
 	}

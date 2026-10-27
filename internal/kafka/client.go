@@ -10,7 +10,7 @@ import (
 
 var errNoBrokers = errors.New("kafka: no brokers")
 
-// Client is a broker connection. It does not produce or consume messages.
+// Client is a broker connection shared by reachability checks and the policy consumer.
 type Client struct {
 	inner sarama.Client
 }
@@ -31,6 +31,9 @@ func Open(brokers []string, timeout time.Duration, username, password string) (*
 	sc.Net.WriteTimeout = timeout
 	sc.Version = sarama.V2_8_0_0
 	sc.Metadata.AllowAutoTopicCreation = false
+	sc.Consumer.Return.Errors = true
+	sc.Consumer.Offsets.Initial = sarama.OffsetOldest
+	sc.Consumer.Group.Rebalance.GroupStrategies = []sarama.BalanceStrategy{sarama.NewBalanceStrategyRange()}
 	if username != "" && password != "" {
 		sc.Net.SASL.Enable = true
 		sc.Net.SASL.Handshake = true

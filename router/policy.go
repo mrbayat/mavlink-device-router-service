@@ -2,6 +2,9 @@ package router
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 
 	"mavlink-device-router-service/internal/policy"
 	"mavlink-device-router-service/mtls"
@@ -9,14 +12,46 @@ import (
 
 // ApplyPublished persists a router.policy.published body and Apply only after a successful write.
 func ApplyPublished(ctx context.Context, r *Router, store policy.Store, raw []byte) error {
+	_, _, err := acceptAndApply(ctx, r, store, raw)
+	return err
+}
+
+// applyKafkaPolicy is the consumer handler. Invalid bodies and revision conflicts
+// are skipped so a poison message does not block the partition. Transient store
+// errors are returned so the offset stays unmarked.
+func applyKafkaPolicy(ctx context.Context, r *Router, store policy.Store, log io.Writer, raw []byte) error {
+	pub, dec, err := acceptAndApply(ctx, r, store, raw)
+	if err != nil {
+		if isPoisonPolicy(err) {
+			logPolicy(log, "kafka policy rejected: %v\n", err)
+			return nil
+		}
+		return err
+	}
+	logPolicy(log, "kafka policy revision=%d decision=%s\n", pub.Revision, dec)
+	return nil
+}
+
+func acceptAndApply(ctx context.Context, r *Router, store policy.Store, raw []byte) (policy.Published, policy.Decision, error) {
 	pub, dec, err := policy.Accept(ctx, store, raw)
 	if err != nil {
-		return err
+		return policy.Published{}, 0, err
 	}
 	if dec == policy.DecisionApplied {
 		r.Apply(fileFromSnapshot(pub.Snapshot))
 	}
-	return nil
+	return pub, dec, nil
+}
+
+func isPoisonPolicy(err error) bool {
+	return errors.Is(err, policy.ErrInvalidSnapshot) || errors.Is(err, policy.ErrRevisionConflict)
+}
+
+func logPolicy(log io.Writer, format string, args ...any) {
+	if log == nil {
+		return
+	}
+	fmt.Fprintf(log, format, args...)
 }
 
 func fileFromSnapshot(snap policy.Snapshot) *File {

@@ -28,16 +28,18 @@ func Run(stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	r := New(cert, pool, WithLog(stderr))
+	defer r.Close()
 
 	fmt.Fprintln(stderr, "postgres enabled")
 	pg, err := openPostgres(settings.Postgres)
 	if err != nil {
 		return fail(stderr, err)
 	}
+	defer pg.Close()
+
 	store := postgres.NewStore(pg)
 	rec, ok, err := store.Load(context.Background())
 	if err != nil {
-		pg.Close()
 		return fail(stderr, err)
 	}
 	if !ok {
@@ -45,42 +47,33 @@ func Run(stderr io.Writer) int {
 	} else {
 		file, err := fileFromRecord(rec)
 		if err != nil {
-			pg.Close()
 			return fail(stderr, err)
 		}
 		r.Apply(file)
 		fmt.Fprintf(stderr, "postgres policy revision=%d\n", rec.Revision)
 	}
 
-	var kc *kafka.Client
-	if settings.Kafka.Enabled {
-		kc, err = kafka.Open(settings.Kafka.Brokers, settings.Kafka.DialTimeout, settings.Kafka.Username, settings.Kafka.Password)
-		if err != nil {
-			if pg != nil {
-				pg.Close()
-			}
-			return fail(stderr, err)
-		}
-		fmt.Fprintf(stderr, "kafka connected brokers=%d\n", kc.BrokerCount())
-	} else {
-		fmt.Fprintln(stderr, "kafka disabled")
+	kc, err := kafka.Open(settings.Kafka.Brokers, settings.Kafka.DialTimeout, settings.Kafka.Username, settings.Kafka.Password)
+	if err != nil {
+		return fail(stderr, err)
 	}
+	defer kc.Close()
+	fmt.Fprintf(stderr, "kafka connected brokers=%d\n", kc.BrokerCount())
+
+	cons, err := kc.Consume(settings.Kafka.PolicyTopic, settings.Kafka.GroupID, func(ctx context.Context, value []byte) error {
+		return applyKafkaPolicy(ctx, r, store, stderr, value)
+	}, stderr)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer cons.Close()
+	fmt.Fprintf(stderr, "kafka policy consumer topic=%s group=%s\n", settings.Kafka.PolicyTopic, settings.Kafka.GroupID)
 
 	if err := r.Listen(settings.Listen); err != nil {
-		if kc != nil {
-			_ = kc.Close()
-		}
-		pg.Close()
 		return fail(stderr, err)
 	}
 
-	code := runUntilSignal(stderr, r.Stats)
-	if kc != nil {
-		_ = kc.Close()
-	}
-	pg.Close()
-	r.Close()
-	return code
+	return runUntilSignal(stderr, r.Stats)
 }
 
 func openPostgres(s PostgresSettings) (*postgres.Pool, error) {

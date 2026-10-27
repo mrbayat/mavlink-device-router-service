@@ -455,21 +455,21 @@ func TestDeviceDATAWithoutSessionKeepsConnection(t *testing.T) {
 }
 
 func TestExampleConfigShape(t *testing.T) {
-	root, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	// package dir is router/; config.local.yaml lives at ../config
 	t.Setenv("APP_ENV", "local")
 	t.Setenv("POSTGRES_HOST", "127.0.0.1")
 	t.Setenv("POSTGRES_PORT", "5432")
 	t.Setenv("POSTGRES_USER", "dev")
 	t.Setenv("POSTGRES_PASSWORD", "dev")
+	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
 	settings, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.Listen == "" || settings.Kafka.Enabled || !settings.Postgres.Enabled {
+	if settings.Listen == "" || !settings.Kafka.Enabled || !settings.Postgres.Enabled {
 		t.Fatalf("example = listen %q kafka=%t postgres=%t", settings.Listen, settings.Kafka.Enabled, settings.Postgres.Enabled)
+	}
+	if settings.Kafka.PolicyTopic != "mavlink.router.policy.events" || settings.Kafka.GroupID == "" {
+		t.Fatalf("kafka topic=%q group=%q", settings.Kafka.PolicyTopic, settings.Kafka.GroupID)
 	}
 }

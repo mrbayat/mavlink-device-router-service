@@ -32,6 +32,8 @@ type rawSettings struct {
 type rawKafka struct {
 	Enabled     bool   `yaml:"enabled"`
 	DialTimeout string `yaml:"dial_timeout"`
+	PolicyTopic string `yaml:"policy_topic"`
+	GroupID     string `yaml:"group_id"`
 }
 
 type rawPostgres struct {
@@ -93,13 +95,15 @@ type PostgresSettings struct {
 	ApplicationName   string
 }
 
-// KafkaSettings is broker reachability. Secrets come from the environment.
+// KafkaSettings is broker reachability and the policy consumer. Secrets come from the environment.
 type KafkaSettings struct {
 	Enabled     bool
 	DialTimeout time.Duration
 	Brokers     []string
 	Username    string
 	Password    string
+	PolicyTopic string
+	GroupID     string
 }
 
 // File is the in-memory policy: identities plus grants from the same reload.
@@ -200,10 +204,15 @@ func parseSettings(raw []byte) (*Settings, error) {
 
 func parseKafka(raw *rawKafka) (KafkaSettings, error) {
 	if raw == nil || !raw.Enabled {
-		return KafkaSettings{}, nil
+		return KafkaSettings{}, ErrInvalidConfig
 	}
 	d, err := time.ParseDuration(raw.DialTimeout)
 	if err != nil || d <= 0 {
+		return KafkaSettings{}, ErrInvalidConfig
+	}
+	topic := strings.TrimSpace(raw.PolicyTopic)
+	groupID := strings.TrimSpace(raw.GroupID)
+	if topic == "" || groupID == "" {
 		return KafkaSettings{}, ErrInvalidConfig
 	}
 	brokers, err := parseBrokers(os.Getenv("KAFKA_BROKERS"))
@@ -216,6 +225,8 @@ func parseKafka(raw *rawKafka) (KafkaSettings, error) {
 		Brokers:     brokers,
 		Username:    os.Getenv("KAFKA_USERNAME"),
 		Password:    os.Getenv("KAFKA_PASSWORD"),
+		PolicyTopic: topic,
+		GroupID:     groupID,
 	}, nil
 }
 

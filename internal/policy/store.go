@@ -14,6 +14,19 @@ const (
 	DecisionIgnoredOlder
 )
 
+func (d Decision) String() string {
+	switch d {
+	case DecisionApplied:
+		return "applied"
+	case DecisionUnchanged:
+		return "unchanged"
+	case DecisionIgnoredOlder:
+		return "ignored_older"
+	default:
+		return "unknown"
+	}
+}
+
 // Record is the single stored applied policy row.
 type Record struct {
 	Revision    int64
