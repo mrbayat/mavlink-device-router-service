@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mavlink-device-router-service/internal/kafka"
+	"mavlink-device-router-service/internal/policy"
 	"mavlink-device-router-service/internal/postgres"
 )
 
@@ -44,6 +45,7 @@ func Run(stderr io.Writer) int {
 	}
 	if !ok {
 		fmt.Fprintln(stderr, "postgres policy empty")
+		logPolicySnapshot(stderr, "postgres", 0, policy.Snapshot{})
 	} else {
 		file, err := fileFromRecord(rec)
 		if err != nil {
@@ -51,6 +53,7 @@ func Run(stderr io.Writer) int {
 		}
 		r.Apply(file)
 		fmt.Fprintf(stderr, "postgres policy revision=%d\n", rec.Revision)
+		logPolicySnapshot(stderr, "postgres", rec.Revision, rec.Snapshot)
 	}
 
 	kc, err := kafka.Open(settings.Kafka.Brokers, settings.Kafka.DialTimeout, settings.Kafka.Username, settings.Kafka.Password)

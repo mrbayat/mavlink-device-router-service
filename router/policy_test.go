@@ -11,6 +11,27 @@ import (
 	"mavlink-device-router-service/internal/policy"
 )
 
+func TestLogPolicySnapshot(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	logPolicySnapshot(&log, "postgres", 3, policy.Snapshot{
+		Identities: []policy.Identity{{
+			ID: "device-a", Role: "device", Fingerprint: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}},
+		Grants: []policy.Grant{{Device: "device-a", GCS: "gcs-a", Mode: "full-duplex"}},
+	})
+	got := log.String()
+	for _, want := range []string{
+		"event=policy_snapshot source=postgres revision=3 identities=1 grants=1",
+		"event=policy_identity id=device-a role=device fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"event=policy_grant device=device-a gcs=gcs-a mode=full-duplex",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in log=%q", want, got)
+		}
+	}
+}
+
 func TestApplyPublished_OnlyAfterPersist(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"event_type":"router.policy.published","revision":4,"published_at":"2026-10-27T10:00:00Z","identities":[],"grants":[]}`)
@@ -58,7 +79,7 @@ func TestApplyKafkaPolicy_SkipsPoisonAndAppliesValid(t *testing.T) {
 		t.Fatalf("log=%q", log.String())
 	}
 
-	body := []byte(`{"event_type":"router.policy.published","revision":1,"published_at":"2026-10-27T10:00:00Z","identities":[],"grants":[]}`)
+	body := []byte(`{"event_type":"router.policy.published","revision":1,"published_at":"2026-10-27T10:00:00Z","identities":[{"id":"device-a","role":"device","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"gcs-a","role":"gcs","fingerprint":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"grants":[{"device":"device-a","gcs":"gcs-a","mode":"full-duplex"}]}`)
 	log.Reset()
 	if err := applyKafkaPolicy(t.Context(), r, store, &log, body); err != nil {
 		t.Fatal(err)
@@ -66,8 +87,18 @@ func TestApplyKafkaPolicy_SkipsPoisonAndAppliesValid(t *testing.T) {
 	if r.policy == nil {
 		t.Fatal("valid message must Apply")
 	}
-	if !strings.Contains(log.String(), "revision=1") || !strings.Contains(log.String(), "decision=applied") {
-		t.Fatalf("log=%q", log.String())
+	got := log.String()
+	for _, want := range []string{
+		"revision=1",
+		"decision=applied",
+		"event=policy_snapshot source=kafka revision=1 identities=2 grants=1",
+		"event=policy_identity id=device-a role=device",
+		"event=policy_identity id=gcs-a role=gcs",
+		"event=policy_grant device=device-a gcs=gcs-a mode=full-duplex",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in log=%q", want, got)
+		}
 	}
 
 	failing := &policy.MemoryStore{Fail: errors.New("db down")}

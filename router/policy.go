@@ -29,6 +29,9 @@ func applyKafkaPolicy(ctx context.Context, r *Router, store policy.Store, log io
 		return err
 	}
 	logPolicy(log, "kafka policy revision=%d decision=%s\n", pub.Revision, dec)
+	if dec == policy.DecisionApplied {
+		logPolicySnapshot(log, "kafka", pub.Revision, pub.Snapshot)
+	}
 	return nil
 }
 
@@ -52,6 +55,20 @@ func logPolicy(log io.Writer, format string, args ...any) {
 		return
 	}
 	fmt.Fprintf(log, format, args...)
+}
+
+// logPolicySnapshot prints the active identities and grants for operator debugging.
+func logPolicySnapshot(log io.Writer, source string, revision int64, snap policy.Snapshot) {
+	logPolicy(log, "event=policy_snapshot source=%s revision=%d identities=%d grants=%d\n",
+		source, revision, len(snap.Identities), len(snap.Grants))
+	for _, id := range snap.Identities {
+		logPolicy(log, "event=policy_identity id=%s role=%s fingerprint=%s\n",
+			id.ID, id.Role, id.Fingerprint)
+	}
+	for _, g := range snap.Grants {
+		logPolicy(log, "event=policy_grant device=%s gcs=%s mode=%s\n",
+			g.Device, g.GCS, g.Mode)
+	}
 }
 
 func fileFromSnapshot(snap policy.Snapshot) *File {
