@@ -7,8 +7,10 @@ services:
       - shared_network
     volumes:
       - ./.env:/app/.env
+      # Host: $APP_DIR/certs/{ca,server}.pem + server.key (chmod 600). Do not bake into the image.
+      - ./certs:/app/certs:ro
     ports:
-      - "8086:5761"      
+      - "8086:5761"
 
   mavlink-device-router-service-migrate:
     image: APPLICATION_IMAGE
@@ -19,7 +21,7 @@ services:
     volumes:
       - ./.env:/app/.env
     command: ["./migrate", "-cmd", "up", "-path", "file://migrations"]
-        
+
 networks:
   shared_network:
     external: true
