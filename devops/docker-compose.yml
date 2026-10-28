@@ -1,0 +1,25 @@
+services:
+  mavlink-device-router-service:
+    image: APPLICATION_IMAGE
+    container_name: mavlink-device-router-service
+    restart: always
+    networks:
+      - shared_network
+    volumes:
+      - ./.env:/app/.env
+    ports:
+      - "8086:80"      
+
+  mavlink-device-router-service-migrate:
+    image: APPLICATION_IMAGE
+    container_name: mavlink-device-router-service-migrate
+    restart: "no"
+    networks:
+      - shared_network
+    volumes:
+      - ./.env:/app/.env
+    command: ["./migrate", "-cmd", "up", "-path", "file://migrations"]
+        
+networks:
+  shared_network:
+    external: true

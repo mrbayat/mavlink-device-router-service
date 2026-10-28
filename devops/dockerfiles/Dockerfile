@@ -1,0 +1,33 @@
+FROM registry.hamdocker.ir/matfa/docker-images/golang:1.25.0 AS builder
+
+RUN apt-get update && apt-get install -y git ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+ENV GOPROXY=https://mirror.abrha.net/repository/go/,direct
+
+COPY  go.mod go.sum ./
+
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-w -s -extldflags '-static'" \
+    -a -installsuffix cgo \
+    -o matfagroup-website-backend-service \
+    ./cmd/main.go
+
+FROM scratch
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
+
+WORKDIR /app
+
+COPY --from=builder /app/mavlink-device-router-service .
+
+EXPOSE 80
+
+CMD ["./mavlink-device-router-service"]
