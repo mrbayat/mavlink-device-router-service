@@ -454,6 +454,26 @@ func TestDeviceDATAWithoutSessionKeepsConnection(t *testing.T) {
 	}
 }
 
+func TestHealthEchoesToSenderNotPeer(t *testing.T) {
+	e := setupEnv(t,
+		idRec{"device-a", mtls.RoleDevice},
+		idRec{"gcs-a", mtls.RoleGCS},
+	)
+	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
+
+	dev.write(t, tunnel.Health{})
+	msg := dev.read(t)
+	if _, ok := msg.(tunnel.Health); !ok {
+		t.Fatalf("echo = %#v", msg)
+	}
+	gcs.readNone(t, 40*time.Millisecond)
+	if !r.Connected("device-a") {
+		t.Fatal("device dropped")
+	}
+}
+
 func TestExampleConfigShape(t *testing.T) {
 	// package dir is router/; config.local.yaml lives at ../config
 	t.Setenv("APP_ENV", "local")

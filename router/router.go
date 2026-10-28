@@ -236,6 +236,9 @@ func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
 		r.openSession(ep, m.DeviceID)
 	case tunnel.Data:
 		r.forward(ep, m)
+	case tunnel.Health:
+		// Echo so agents can keep the dead-peer timer alive without a GCS session.
+		_ = ep.write(tunnel.Health{})
 	}
 }
 
