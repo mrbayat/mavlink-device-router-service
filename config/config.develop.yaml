@@ -1,6 +1,6 @@
 environment: develop
 listen: 0.0.0.0:5761
-server_name: mavlink.router.dataspider.ir
+server_name: mavlink.router.oracium.ir
 ca_file: ../certs/ca.pem
 cert_file: ../certs/server.pem
 key_file: ../certs/server.key
