@@ -1,0 +1,5 @@
+.git
+.env
+**/*_test.go
+devops
+README.md
