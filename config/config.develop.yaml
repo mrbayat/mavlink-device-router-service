@@ -1,0 +1,22 @@
+environment: develop
+listen: 0.0.0.0:5761
+server_name: router.local
+ca_file: ../certs/ca.pem
+cert_file: ../certs/server.pem
+key_file: ../certs/server.key
+kafka:
+  enabled: true
+  dial_timeout: 5s
+  policy_topic: mavlink.router.policy.events
+  group_id: mavlink-device-router
+postgres:
+  enabled: true
+  database: mavlink_device_router
+  sslmode: disable
+  max_conns: 10
+  min_conns: 1
+  max_conn_lifetime: 30m
+  max_conn_idle_time: 5m
+  health_check_period: 30s
+  connect_timeout: 5s
+  application_name: mavlink-device-router-service

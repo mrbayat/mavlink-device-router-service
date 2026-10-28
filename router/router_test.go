@@ -473,3 +473,22 @@ func TestExampleConfigShape(t *testing.T) {
 		t.Fatalf("kafka topic=%q group=%q", settings.Kafka.PolicyTopic, settings.Kafka.GroupID)
 	}
 }
+
+func TestDevelopConfigShape(t *testing.T) {
+	t.Setenv("APP_ENV", "develop")
+	t.Setenv("POSTGRES_HOST", "127.0.0.1")
+	t.Setenv("POSTGRES_PORT", "5432")
+	t.Setenv("POSTGRES_USER", "dev")
+	t.Setenv("POSTGRES_PASSWORD", "dev")
+	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
+	settings, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Environment != "develop" || settings.Listen != "0.0.0.0:5761" {
+		t.Fatalf("develop = env %q listen %q", settings.Environment, settings.Listen)
+	}
+	if !settings.Kafka.Enabled || !settings.Postgres.Enabled {
+		t.Fatalf("kafka=%t postgres=%t", settings.Kafka.Enabled, settings.Postgres.Enabled)
+	}
+}

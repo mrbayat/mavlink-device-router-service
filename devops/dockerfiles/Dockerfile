@@ -16,8 +16,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -ldflags="-w -s -extldflags '-static'" \
     -a -installsuffix cgo \
-    -o matfagroup-website-backend-service \
-    ./cmd/main.go
+    -o mavlink-device-router-service \
+    ./cmd/relay-router/main.go
 
 FROM scratch
 
