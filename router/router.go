@@ -134,11 +134,26 @@ func (r *Router) Reload(identitiesPath, grantsPath string) error {
 }
 
 func (r *Router) sendRevoked(gcsID string) {
+	r.sendClose(gcsID, tunnel.CloseRevoked)
+}
+
+func (r *Router) sendClose(peerID string, reason tunnel.CloseReason) {
 	r.mu.Lock()
-	gcs := r.conns[gcsID]
+	peer := r.conns[peerID]
 	r.mu.Unlock()
-	if gcs != nil {
-		_ = gcs.write(tunnel.Close{Reason: tunnel.CloseRevoked})
+	if peer != nil {
+		_ = peer.write(tunnel.Close{Reason: reason})
+	}
+}
+
+type closeNotice struct {
+	peerID string
+	reason tunnel.CloseReason
+}
+
+func (r *Router) flushCloses(notices []closeNotice) {
+	for _, n := range notices {
+		r.sendClose(n.peerID, n.reason)
 	}
 }
 
@@ -321,13 +336,14 @@ func (r *Router) forwardPeerLocked(ep *endpoint, inSess uint32) (*endpoint, uint
 
 func (r *Router) attach(ep *endpoint) {
 	var olds []*endpoint
+	var notices []closeNotice
 	r.mu.Lock()
 	if old := r.byFP[ep.ident.Fingerprint]; old != nil && old != ep {
-		r.dropConnLocked(old)
+		notices = append(notices, r.dropConnLocked(old)...)
 		olds = append(olds, old)
 	}
 	if old := r.conns[ep.ident.ID]; old != nil && old != ep {
-		r.dropConnLocked(old)
+		notices = append(notices, r.dropConnLocked(old)...)
 		olds = append(olds, old)
 	}
 	r.byFP[ep.ident.Fingerprint] = ep
@@ -336,17 +352,21 @@ func (r *Router) attach(ep *endpoint) {
 	for _, old := range olds {
 		_ = old.conn.Close()
 	}
+	r.flushCloses(notices)
 }
 
 func (r *Router) detach(ep *endpoint) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var notices []closeNotice
 	if r.conns[ep.ident.ID] == ep {
-		r.dropConnLocked(ep)
+		notices = r.dropConnLocked(ep)
 	}
+	r.mu.Unlock()
+	r.flushCloses(notices)
 }
 
-func (r *Router) dropConnLocked(ep *endpoint) {
+func (r *Router) dropConnLocked(ep *endpoint) []closeNotice {
+	var notices []closeNotice
 	if r.conns[ep.ident.ID] == ep {
 		delete(r.conns, ep.ident.ID)
 	}
@@ -354,11 +374,18 @@ func (r *Router) dropConnLocked(ep *endpoint) {
 		delete(r.byFP, ep.ident.Fingerprint)
 	}
 	if sid, ok := r.byDevice[ep.ident.ID]; ok {
+		if s := r.sessions[sid]; s != nil {
+			notices = append(notices, closeNotice{peerID: s.gcsID, reason: tunnel.CloseNormal})
+		}
 		r.freeSessionLocked(sid, "disconnect")
 	}
 	if sid, ok := r.byGCS[ep.ident.ID]; ok {
+		if s := r.sessions[sid]; s != nil {
+			notices = append(notices, closeNotice{peerID: s.deviceID, reason: tunnel.CloseNormal})
+		}
 		r.freeSessionLocked(sid, "disconnect")
 	}
+	return notices
 }
 
 func (r *Router) freeSessionLocked(sid uint32, reason string) {

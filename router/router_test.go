@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -436,6 +437,41 @@ func TestUnknownCertAndMismatchedHello(t *testing.T) {
 	}
 	if r.Connected("device-a") {
 		t.Fatal("mismatched HELLO registered")
+	}
+}
+
+func TestDeviceDisconnectSendsCloseToGCS(t *testing.T) {
+	e := setupEnv(t,
+		idRec{"device-a", mtls.RoleDevice},
+		idRec{"gcs-a", mtls.RoleGCS},
+	)
+	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
+	sid := openOK(t, gcs, "device-a")
+
+	_ = dev.conn.Close()
+	msg := gcs.read(t)
+	cl, ok := msg.(tunnel.Close)
+	if !ok || cl.Reason != tunnel.CloseNormal {
+		t.Fatalf("close = %#v", msg)
+	}
+	if r.Stats().Sessions != 0 {
+		t.Fatalf("sessions=%d", r.Stats().Sessions)
+	}
+
+	dev2 := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	sid2 := openOK(t, gcs, "device-a")
+	if sid2 == 0 {
+		t.Fatal("expected new session")
+	}
+	_ = sid
+	down := []byte{0xfe, 0x01}
+	dev2.write(t, tunnel.Data{Payload: down})
+	got := gcs.read(t)
+	data, ok := got.(tunnel.Data)
+	if !ok || !bytes.Equal(data.Payload, down) || data.Session != sid2 {
+		t.Fatalf("downlink = %#v", got)
 	}
 }
 
