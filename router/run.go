@@ -49,7 +49,8 @@ func Run(stderr io.Writer) int {
 	store := postgres.NewStore(pg)
 	rec, ok, err := store.Load(context.Background())
 	if err != nil {
-		return fail(stderr, err)
+		// Legacy {identities,grants} rows fail ParseSnapshot; clear the row or republish.
+		return fail(stderr, fmt.Errorf("postgres policy load: %w", err))
 	}
 	if !ok {
 		fmt.Fprintln(stderr, "postgres policy empty")
@@ -57,7 +58,7 @@ func Run(stderr io.Writer) int {
 	} else {
 		file, err := fileFromRecord(rec)
 		if err != nil {
-			return fail(stderr, err)
+			return fail(stderr, fmt.Errorf("postgres policy apply: %w", err))
 		}
 		r.Apply(file)
 		fmt.Fprintf(stderr, "postgres policy revision=%d\n", rec.Revision)

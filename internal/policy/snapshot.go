@@ -25,24 +25,29 @@ var (
 	ErrRevisionConflict = errors.New("policy: revision hash conflict")
 )
 
-// Identity is one snapshot identity.
-type Identity struct {
+// Endpoint is one DM Link or GCS Controller in the router config.
+type Endpoint struct {
 	ID          string `json:"id"`
-	Role        string `json:"role"`
 	Fingerprint string `json:"fingerprint"`
 }
 
-// Grant is one snapshot grant.
-type Grant struct {
-	Device string `json:"device"`
+// Connection is one eligible dm_link↔gcs pair.
+type Connection struct {
+	DMLink string `json:"dm_link"`
 	GCS    string `json:"gcs"`
 	Mode   string `json:"mode"`
 }
 
-// Snapshot is identities and grants only. This is what is hashed and stored.
+// RouterConfig is the router-facing policy under Snapshot.router_config.
+type RouterConfig struct {
+	DMLink        []Endpoint   `json:"dm_link"`
+	GCSController []Endpoint   `json:"gcs_controller"`
+	Connections   []Connection `json:"connections"`
+}
+
+// Snapshot is what is hashed and stored. Arrays are never null after normalize.
 type Snapshot struct {
-	Identities []Identity `json:"identities"`
-	Grants     []Grant    `json:"grants"`
+	RouterConfig RouterConfig `json:"router_config"`
 }
 
 // Published is one router.policy.published body after validation.
@@ -54,11 +59,10 @@ type Published struct {
 }
 
 type wireMessage struct {
-	EventType   string     `json:"event_type"`
-	Revision    int64      `json:"revision"`
-	PublishedAt string     `json:"published_at"`
-	Identities  []Identity `json:"identities"`
-	Grants      []Grant    `json:"grants"`
+	EventType    string       `json:"event_type"`
+	Revision     int64        `json:"revision"`
+	PublishedAt  string       `json:"published_at"`
+	RouterConfig RouterConfig `json:"router_config"`
 }
 
 // ParseMessage reads one published policy. Extra fields are rejected.
@@ -80,7 +84,7 @@ func ParseMessage(raw []byte) (Published, error) {
 	if err != nil {
 		return Published{}, ErrInvalidSnapshot
 	}
-	snap, err := normalizeSnapshot(msg.Identities, msg.Grants)
+	snap, err := normalizeSnapshot(msg.RouterConfig)
 	if err != nil {
 		return Published{}, err
 	}
@@ -92,7 +96,8 @@ func ParseMessage(raw []byte) (Published, error) {
 	}, nil
 }
 
-// ParseSnapshot validates a stored {identities, grants} object.
+// ParseSnapshot validates a stored {router_config} object.
+// Legacy {identities,grants} rows are rejected.
 func ParseSnapshot(raw []byte) (Snapshot, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -100,12 +105,12 @@ func ParseSnapshot(raw []byte) (Snapshot, error) {
 	if err := dec.Decode(&snap); err != nil {
 		return Snapshot{}, ErrInvalidSnapshot
 	}
-	return normalizeSnapshot(snap.Identities, snap.Grants)
+	return normalizeSnapshot(snap.RouterConfig)
 }
 
 // ValidateRecord checks a stored row against the hash rules.
 func ValidateRecord(rec Record) error {
-	snap, err := normalizeSnapshot(rec.Snapshot.Identities, rec.Snapshot.Grants)
+	snap, err := normalizeSnapshot(rec.Snapshot.RouterConfig)
 	if err != nil {
 		return err
 	}
@@ -115,61 +120,90 @@ func ValidateRecord(rec Record) error {
 	return nil
 }
 
-func normalizeSnapshot(idents []Identity, grants []Grant) (Snapshot, error) {
-	if idents == nil {
-		idents = []Identity{}
+func normalizeSnapshot(cfg RouterConfig) (Snapshot, error) {
+	if cfg.DMLink == nil {
+		cfg.DMLink = []Endpoint{}
 	}
-	if grants == nil {
-		grants = []Grant{}
+	if cfg.GCSController == nil {
+		cfg.GCSController = []Endpoint{}
 	}
-	outIDs := make([]Identity, 0, len(idents))
-	byID := make(map[string]Identity, len(idents))
-	seenFP := make(map[string]struct{}, len(idents))
-	for _, id := range idents {
-		id.ID = strings.TrimSpace(id.ID)
-		id.Role = strings.TrimSpace(id.Role)
-		fp, err := normalizeFingerprint(id.Fingerprint)
-		if err != nil || id.ID == "" || (id.Role != roleDevice && id.Role != roleGCS) {
+	if cfg.Connections == nil {
+		cfg.Connections = []Connection{}
+	}
+
+	byID := make(map[string]string, len(cfg.DMLink)+len(cfg.GCSController))
+	seenFP := make(map[string]struct{}, len(cfg.DMLink)+len(cfg.GCSController))
+
+	outDM := make([]Endpoint, 0, len(cfg.DMLink))
+	for _, ep := range cfg.DMLink {
+		ep.ID = strings.TrimSpace(ep.ID)
+		fp, err := normalizeFingerprint(ep.Fingerprint)
+		if err != nil || ep.ID == "" {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
-		if _, dup := byID[id.ID]; dup {
+		if _, dup := byID[ep.ID]; dup {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
 		if _, dup := seenFP[fp]; dup {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
-		id.Fingerprint = fp
-		byID[id.ID] = id
+		ep.Fingerprint = fp
+		byID[ep.ID] = roleDevice
 		seenFP[fp] = struct{}{}
-		outIDs = append(outIDs, id)
+		outDM = append(outDM, ep)
 	}
-	sort.Slice(outIDs, func(i, j int) bool { return outIDs[i].ID < outIDs[j].ID })
+	sort.Slice(outDM, func(i, j int) bool { return outDM[i].ID < outDM[j].ID })
 
-	outGrants := make([]Grant, 0, len(grants))
-	seenPair := make(map[string]struct{}, len(grants))
-	for _, g := range grants {
-		g.Device = strings.TrimSpace(g.Device)
-		g.GCS = strings.TrimSpace(g.GCS)
-		g.Mode = strings.TrimSpace(g.Mode)
-		dev, okDev := byID[g.Device]
-		gcs, okGCS := byID[g.GCS]
-		key := g.Device + "\x00" + g.GCS
-		if g.Mode != modeFullDuplex || !okDev || !okGCS || dev.Role != roleDevice || gcs.Role != roleGCS {
+	outGCS := make([]Endpoint, 0, len(cfg.GCSController))
+	for _, ep := range cfg.GCSController {
+		ep.ID = strings.TrimSpace(ep.ID)
+		fp, err := normalizeFingerprint(ep.Fingerprint)
+		if err != nil || ep.ID == "" {
+			return Snapshot{}, ErrInvalidSnapshot
+		}
+		if _, dup := byID[ep.ID]; dup {
+			return Snapshot{}, ErrInvalidSnapshot
+		}
+		if _, dup := seenFP[fp]; dup {
+			return Snapshot{}, ErrInvalidSnapshot
+		}
+		ep.Fingerprint = fp
+		byID[ep.ID] = roleGCS
+		seenFP[fp] = struct{}{}
+		outGCS = append(outGCS, ep)
+	}
+	sort.Slice(outGCS, func(i, j int) bool { return outGCS[i].ID < outGCS[j].ID })
+
+	outConns := make([]Connection, 0, len(cfg.Connections))
+	seenPair := make(map[string]struct{}, len(cfg.Connections))
+	for _, c := range cfg.Connections {
+		c.DMLink = strings.TrimSpace(c.DMLink)
+		c.GCS = strings.TrimSpace(c.GCS)
+		c.Mode = strings.TrimSpace(c.Mode)
+		dmRole, okDM := byID[c.DMLink]
+		gcsRole, okGCS := byID[c.GCS]
+		key := c.DMLink + "\x00" + c.GCS
+		if c.Mode != modeFullDuplex || !okDM || !okGCS || dmRole != roleDevice || gcsRole != roleGCS {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
 		if _, dup := seenPair[key]; dup {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
 		seenPair[key] = struct{}{}
-		outGrants = append(outGrants, g)
+		outConns = append(outConns, c)
 	}
-	sort.Slice(outGrants, func(i, j int) bool {
-		if outGrants[i].Device != outGrants[j].Device {
-			return outGrants[i].Device < outGrants[j].Device
+	sort.Slice(outConns, func(i, j int) bool {
+		if outConns[i].DMLink != outConns[j].DMLink {
+			return outConns[i].DMLink < outConns[j].DMLink
 		}
-		return outGrants[i].GCS < outGrants[j].GCS
+		return outConns[i].GCS < outConns[j].GCS
 	})
-	return Snapshot{Identities: outIDs, Grants: outGrants}, nil
+
+	return Snapshot{RouterConfig: RouterConfig{
+		DMLink:        outDM,
+		GCSController: outGCS,
+		Connections:   outConns,
+	}}, nil
 }
 
 func normalizeFingerprint(s string) (string, error) {
@@ -181,14 +215,19 @@ func normalizeFingerprint(s string) (string, error) {
 	return s, nil
 }
 
-// Hash is lowercase hex SHA-256 of compact JSON {identities, grants}.
+// Hash is lowercase hex SHA-256 of compact JSON {router_config:{...}}.
 func Hash(snap Snapshot) string {
-	if snap.Identities == nil {
-		snap.Identities = []Identity{}
+	cfg := snap.RouterConfig
+	if cfg.DMLink == nil {
+		cfg.DMLink = []Endpoint{}
 	}
-	if snap.Grants == nil {
-		snap.Grants = []Grant{}
+	if cfg.GCSController == nil {
+		cfg.GCSController = []Endpoint{}
 	}
+	if cfg.Connections == nil {
+		cfg.Connections = []Connection{}
+	}
+	snap.RouterConfig = cfg
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return ""

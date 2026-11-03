@@ -57,31 +57,40 @@ func logPolicy(log io.Writer, format string, args ...any) {
 	fmt.Fprintf(log, format, args...)
 }
 
-// logPolicySnapshot prints the active identities and grants for operator debugging.
+// logPolicySnapshot prints the active router_config for operator debugging.
 func logPolicySnapshot(log io.Writer, source string, revision int64, snap policy.Snapshot) {
-	logPolicy(log, "event=policy_snapshot source=%s revision=%d identities=%d grants=%d\n",
-		source, revision, len(snap.Identities), len(snap.Grants))
-	for _, id := range snap.Identities {
-		logPolicy(log, "event=policy_identity id=%s role=%s fingerprint=%s\n",
-			id.ID, id.Role, id.Fingerprint)
+	cfg := snap.RouterConfig
+	logPolicy(log, "event=policy_snapshot source=%s revision=%d dm_link=%d gcs_controller=%d connections=%d\n",
+		source, revision, len(cfg.DMLink), len(cfg.GCSController), len(cfg.Connections))
+	for _, ep := range cfg.DMLink {
+		logPolicy(log, "event=policy_dm_link id=%s fingerprint=%s\n", ep.ID, ep.Fingerprint)
 	}
-	for _, g := range snap.Grants {
-		logPolicy(log, "event=policy_grant device=%s gcs=%s mode=%s\n",
-			g.Device, g.GCS, g.Mode)
+	for _, ep := range cfg.GCSController {
+		logPolicy(log, "event=policy_gcs_controller id=%s fingerprint=%s\n", ep.ID, ep.Fingerprint)
+	}
+	for _, c := range cfg.Connections {
+		logPolicy(log, "event=policy_connection dm_link=%s gcs=%s mode=%s\n", c.DMLink, c.GCS, c.Mode)
 	}
 }
 
 func fileFromSnapshot(snap policy.Snapshot) *File {
-	table := make(mtls.Table, len(snap.Identities))
-	byID := make(map[string]mtls.Identity, len(snap.Identities))
-	grants := make(map[grantKey]struct{}, len(snap.Grants))
-	for _, id := range snap.Identities {
-		ident := mtls.Identity{ID: id.ID, Role: id.Role, Fingerprint: id.Fingerprint}
-		table[id.Fingerprint] = ident
-		byID[id.ID] = ident
+	cfg := snap.RouterConfig
+	n := len(cfg.DMLink) + len(cfg.GCSController)
+	table := make(mtls.Table, n)
+	byID := make(map[string]mtls.Identity, n)
+	grants := make(map[grantKey]struct{}, len(cfg.Connections))
+	for _, ep := range cfg.DMLink {
+		ident := mtls.Identity{ID: ep.ID, Role: mtls.RoleDevice, Fingerprint: ep.Fingerprint}
+		table[ep.Fingerprint] = ident
+		byID[ep.ID] = ident
 	}
-	for _, g := range snap.Grants {
-		grants[grantKey{Device: g.Device, GCS: g.GCS}] = struct{}{}
+	for _, ep := range cfg.GCSController {
+		ident := mtls.Identity{ID: ep.ID, Role: mtls.RoleGCS, Fingerprint: ep.Fingerprint}
+		table[ep.Fingerprint] = ident
+		byID[ep.ID] = ident
+	}
+	for _, c := range cfg.Connections {
+		grants[grantKey{Device: c.DMLink, GCS: c.GCS}] = struct{}{}
 	}
 	return &File{Idents: table, ByID: byID, Grants: grants}
 }
