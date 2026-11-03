@@ -14,6 +14,7 @@ import (
 	"mavlink-device-router-service/internal/kafka"
 	"mavlink-device-router-service/internal/policy"
 	"mavlink-device-router-service/internal/postgres"
+	"mavlink-device-router-service/internal/redis"
 )
 
 const statusPeriod = 10 * time.Second
@@ -30,6 +31,13 @@ func Run(stderr io.Writer) int {
 	}
 	r := New(cert, pool, WithLog(stderr))
 	defer r.Close()
+
+	rd, err := openRedis(settings.Redis)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer func() { _ = rd.Close() }()
+	fmt.Fprintf(stderr, "redis connected addr=%s:%s db=%d\n", settings.Redis.Host, settings.Redis.Port, settings.Redis.DB)
 
 	fmt.Fprintln(stderr, "postgres enabled")
 	pg, err := openPostgres(settings.Postgres)
@@ -94,6 +102,20 @@ func openPostgres(s PostgresSettings) (*postgres.Pool, error) {
 		HealthCheckPeriod: s.HealthCheckPeriod,
 		ConnectTimeout:    s.ConnectTimeout,
 		ApplicationName:   s.ApplicationName,
+	})
+}
+
+func openRedis(s RedisSettings) (*redis.Client, error) {
+	return redis.Open(redis.Config{
+		Host:         s.Host,
+		Port:         s.Port,
+		Password:     s.Password,
+		DB:           s.DB,
+		DialTimeout:  s.DialTimeout,
+		ReadTimeout:  s.ReadTimeout,
+		WriteTimeout: s.WriteTimeout,
+		PoolSize:     s.PoolSize,
+		MaxRetries:   s.MaxRetries,
 	})
 }
 

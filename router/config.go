@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type rawSettings struct {
 	KeyFile     string       `yaml:"key_file"`
 	Kafka       *rawKafka    `yaml:"kafka"`
 	Postgres    *rawPostgres `yaml:"postgres"`
+	Redis       *rawRedis    `yaml:"redis"`
 }
 
 type rawKafka struct {
@@ -47,6 +49,15 @@ type rawPostgres struct {
 	HealthCheckPeriod string `yaml:"health_check_period"`
 	ConnectTimeout    string `yaml:"connect_timeout"`
 	ApplicationName   string `yaml:"application_name"`
+}
+
+type rawRedis struct {
+	Enabled      bool   `yaml:"enabled"`
+	DialTimeout  string `yaml:"dial_timeout"`
+	ReadTimeout  string `yaml:"read_timeout"`
+	WriteTimeout string `yaml:"write_timeout"`
+	PoolSize     int    `yaml:"pool_size"`
+	MaxRetries   int    `yaml:"max_retries"`
 }
 
 type rawGrants struct {
@@ -75,6 +86,21 @@ type Settings struct {
 	KeyFile     string
 	Kafka       KafkaSettings
 	Postgres    PostgresSettings
+	Redis       RedisSettings
+}
+
+// RedisSettings is pool and timeout tuning. Address and password come from the environment.
+type RedisSettings struct {
+	Enabled      bool
+	Host         string
+	Port         string
+	DB           int
+	Password     string
+	DialTimeout  time.Duration
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+	PoolSize     int
+	MaxRetries   int
 }
 
 // PostgresSettings is the Router's own pool. Secrets come from the environment.
@@ -190,6 +216,10 @@ func parseSettings(raw []byte) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	rd, err := parseRedis(doc.Redis)
+	if err != nil {
+		return nil, err
+	}
 	return &Settings{
 		Environment: doc.Environment,
 		Listen:      doc.Listen,
@@ -199,6 +229,7 @@ func parseSettings(raw []byte) (*Settings, error) {
 		KeyFile:     doc.KeyFile,
 		Kafka:       kafka,
 		Postgres:    pg,
+		Redis:       rd,
 	}, nil
 }
 
@@ -281,6 +312,56 @@ func parsePostgres(raw *rawPostgres) (PostgresSettings, error) {
 	}, nil
 }
 
+func parseRedis(raw *rawRedis) (RedisSettings, error) {
+	if raw == nil || !raw.Enabled {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	dial, err := parsePositiveDuration(raw.DialTimeout)
+	if err != nil {
+		return RedisSettings{}, err
+	}
+	read, err := parsePositiveDuration(raw.ReadTimeout)
+	if err != nil {
+		return RedisSettings{}, err
+	}
+	write, err := parsePositiveDuration(raw.WriteTimeout)
+	if err != nil {
+		return RedisSettings{}, err
+	}
+	if raw.PoolSize <= 0 || raw.MaxRetries < 0 {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	host := strings.TrimSpace(os.Getenv("REDIS_HOST"))
+	port := strings.TrimSpace(os.Getenv("REDIS_PORT"))
+	if host == "" || port == "" {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	portN, err := strconv.Atoi(port)
+	if err != nil || portN < 1 || portN > 65535 {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	dbRaw := strings.TrimSpace(os.Getenv("REDIS_DB"))
+	if dbRaw == "" {
+		dbRaw = "0"
+	}
+	db, err := strconv.Atoi(dbRaw)
+	if err != nil || db < 0 {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	return RedisSettings{
+		Enabled:      true,
+		Host:         host,
+		Port:         port,
+		DB:           db,
+		Password:     os.Getenv("REDIS_PASSWORD"),
+		DialTimeout:  dial,
+		ReadTimeout:  read,
+		WriteTimeout: write,
+		PoolSize:     raw.PoolSize,
+		MaxRetries:   raw.MaxRetries,
+	}, nil
+}
+
 func parsePositiveDuration(raw string) (time.Duration, error) {
 	d, err := time.ParseDuration(raw)
 	if err != nil || d <= 0 {
@@ -354,7 +435,7 @@ func validGrant(g rawGrant, byID map[string]mtls.Identity) bool {
 // rejectProcessKeys rejects settings keys plus extra (the other policy document).
 // A combined policy file is therefore invalid as identities or as grants.
 func rejectProcessKeys(raw []byte, extra string) error {
-	return rejectKeys(raw, extra, "listen", "server_name", "ca_file", "cert_file", "key_file", "kafka", "postgres")
+	return rejectKeys(raw, extra, "listen", "server_name", "ca_file", "cert_file", "key_file", "kafka", "postgres", "redis")
 }
 
 func rejectKeys(raw []byte, names ...string) error {

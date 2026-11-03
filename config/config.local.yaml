@@ -9,6 +9,13 @@ kafka:
   dial_timeout: 5s
   policy_topic: mavlink.router.policy.events
   group_id: mavlink-device-router
+redis:
+  enabled: true
+  dial_timeout: 5s
+  read_timeout: 3s
+  write_timeout: 3s
+  pool_size: 10
+  max_retries: 3
 postgres:
   enabled: true
   database: mavlink_device_router

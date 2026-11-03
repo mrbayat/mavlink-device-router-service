@@ -32,6 +32,16 @@ kafka:
   group_id: mavlink-device-router-test
 `
 
+const testRedis = `
+redis:
+  enabled: true
+  dial_timeout: 5s
+  read_timeout: 3s
+  write_timeout: 3s
+  pool_size: 10
+  max_retries: 3
+`
+
 func setPostgresEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("POSTGRES_HOST", "127.0.0.1")
@@ -47,9 +57,18 @@ func setKafkaEnv(t *testing.T) {
 	t.Setenv("KAFKA_PASSWORD", "")
 }
 
+func setRedisEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("REDIS_HOST", "127.0.0.1")
+	t.Setenv("REDIS_PORT", "6379")
+	t.Setenv("REDIS_DB", "0")
+	t.Setenv("REDIS_PASSWORD", "")
+}
+
 func TestLoadRejectsInvalidFiles(t *testing.T) {
 	setPostgresEnv(t)
 	setKafkaEnv(t)
+	setRedisEnv(t)
 	okIdent := `
 identities:
   - id: device-a
@@ -71,7 +90,7 @@ server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testKafka + testPostgres
+` + testKafka + testRedis + testPostgres
 	if _, err := parseSettings([]byte(settings)); err != nil {
 		t.Fatal(err)
 	}
@@ -151,13 +170,14 @@ func TestLoadResolvesRelativeCertPaths(t *testing.T) {
 	path := filepath.Join(dir, "router.yaml")
 	setPostgresEnv(t)
 	setKafkaEnv(t)
+	setRedisEnv(t)
 	raw := `
 listen: 127.0.0.1:0
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testKafka + testPostgres
+` + testKafka + testRedis + testPostgres
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -168,20 +188,21 @@ key_file: server.key
 	if f.CAFile != filepath.Join(dir, "ca.pem") {
 		t.Fatalf("ca_file = %s", f.CAFile)
 	}
-	if !f.Kafka.Enabled || !f.Postgres.Enabled {
-		t.Fatalf("kafka=%t postgres=%t", f.Kafka.Enabled, f.Postgres.Enabled)
+	if !f.Kafka.Enabled || !f.Postgres.Enabled || !f.Redis.Enabled {
+		t.Fatalf("kafka=%t postgres=%t redis=%t", f.Kafka.Enabled, f.Postgres.Enabled, f.Redis.Enabled)
 	}
 }
 
 func TestParseSettings_KafkaSection(t *testing.T) {
 	setPostgresEnv(t)
+	setRedisEnv(t)
 	base := `
 listen: 127.0.0.1:5760
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testPostgres
+` + testRedis + testPostgres
 	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing kafka err=%v", err)
 	}
@@ -244,13 +265,14 @@ kafka:
 
 func TestParseSettings_PostgresSection(t *testing.T) {
 	setKafkaEnv(t)
+	setRedisEnv(t)
 	base := `
 listen: 127.0.0.1:5760
 server_name: router.local
 ca_file: ca.pem
 cert_file: server.pem
 key_file: server.key
-` + testKafka
+` + testKafka + testRedis
 	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing postgres err=%v", err)
 	}
@@ -284,5 +306,74 @@ func TestPolicyFilesRejectPostgresKey(t *testing.T) {
 	}
 	if _, err := parseGrants([]byte("grants: []\npostgres:\n  enabled: false\n"), map[string]mtls.Identity{}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("grants postgres err=%v", err)
+	}
+}
+
+func TestParseSettings_RedisSection(t *testing.T) {
+	setPostgresEnv(t)
+	setKafkaEnv(t)
+	base := `
+listen: 127.0.0.1:5760
+server_name: router.local
+ca_file: ca.pem
+cert_file: server.pem
+key_file: server.key
+` + testKafka + testPostgres
+	if _, err := parseSettings([]byte(base)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing redis err=%v", err)
+	}
+	if _, err := parseSettings([]byte(base + "redis:\n  enabled: false\n  dial_timeout: nope\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("disabled redis err=%v", err)
+	}
+
+	t.Setenv("REDIS_HOST", "127.0.0.1")
+	t.Setenv("REDIS_PORT", "6379")
+	t.Setenv("REDIS_DB", "0")
+	t.Setenv("REDIS_PASSWORD", "")
+	for i, extra := range []string{
+		"redis:\n  enabled: true\n  dial_timeout: 0s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: 3\n",
+		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 0\n  max_retries: 3\n",
+		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: -1\n",
+	} {
+		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("invalid redis case %d err=%v", i, err)
+		}
+	}
+
+	t.Setenv("REDIS_HOST", "")
+	if _, err := parseSettings([]byte(base + testRedis)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("empty host err=%v", err)
+	}
+	t.Setenv("REDIS_HOST", "127.0.0.1")
+	t.Setenv("REDIS_PORT", "not-a-port")
+	if _, err := parseSettings([]byte(base + testRedis)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("bad port err=%v", err)
+	}
+	t.Setenv("REDIS_PORT", "6379")
+	t.Setenv("REDIS_DB", "-1")
+	if _, err := parseSettings([]byte(base + testRedis)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("bad db err=%v", err)
+	}
+
+	t.Setenv("REDIS_DB", "2")
+	t.Setenv("REDIS_PASSWORD", "secret")
+	got, err := parseSettings([]byte(base + testRedis))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Redis.Enabled || got.Redis.Host != "127.0.0.1" || got.Redis.Port != "6379" || got.Redis.DB != 2 {
+		t.Fatalf("redis=%+v", got.Redis)
+	}
+	if got.Redis.Password != "secret" || got.Redis.PoolSize != 10 || got.Redis.MaxRetries != 3 {
+		t.Fatalf("redis=%+v", got.Redis)
+	}
+}
+
+func TestPolicyFilesRejectRedisKey(t *testing.T) {
+	if _, err := parseIdentities([]byte("identities: []\nredis:\n  enabled: false\n")); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("identities redis err=%v", err)
+	}
+	if _, err := parseGrants([]byte("grants: []\nredis:\n  enabled: false\n"), map[string]mtls.Identity{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("grants redis err=%v", err)
 	}
 }
