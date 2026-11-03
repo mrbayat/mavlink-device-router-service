@@ -47,7 +47,7 @@ func TestFileFromSnapshot_MapsRolesAndGrants(t *testing.T) {
 			Connections:   []policy.Connection{{DMLink: "device-a", GCS: "gcs-a", Mode: "full-duplex"}},
 		},
 	})
-	if got := file.Idents[fpA]; got.Role != mtls.RoleDevice || got.ID != "device-a" {
+	if got := file.Idents[fpA]; got.Role != mtls.RoleDMLink || got.ID != "device-a" {
 		t.Fatalf("dm_link identity=%+v", got)
 	}
 	if got := file.Idents[fpB]; got.Role != mtls.RoleGCS || got.ID != "gcs-a" {

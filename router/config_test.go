@@ -72,7 +72,7 @@ func TestLoadRejectsInvalidFiles(t *testing.T) {
 	okIdent := `
 identities:
   - id: device-a
-    role: device
+    role: dm_link
     fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   - id: gcs-a
     role: gcs
@@ -80,7 +80,7 @@ identities:
 `
 	okGrants := `
 grants:
-  - device: device-a
+  - dm_link: device-a
     gcs: gcs-a
     mode: full-duplex
 `
@@ -125,7 +125,7 @@ key_file: server.key
 	}
 	for i, raw := range []string{
 		strings.Replace(okIdent, "  - id: device-a", "  - id: \"\"", 1),
-		strings.Replace(okIdent, "    role: device", "    role: router", 1),
+		strings.Replace(okIdent, "    role: dm_link", "    role: router", 1),
 	} {
 		if _, err := parseIdentities([]byte(raw)); err == nil {
 			t.Fatalf("identities case %d accepted", i)
@@ -133,7 +133,7 @@ key_file: server.key
 	}
 	for i, raw := range []string{
 		strings.Replace(okGrants, "mode: full-duplex", "mode: read-only", 1),
-		strings.Replace(okGrants, "device: device-a", "device: missing", 1),
+		strings.Replace(okGrants, "dm_link: device-a", "dm_link: missing", 1),
 		strings.Replace(okGrants, "gcs: gcs-a", "gcs: device-a", 1),
 	} {
 		if _, err := parseGrants([]byte(raw), ids); err == nil {

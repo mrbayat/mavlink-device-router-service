@@ -115,7 +115,7 @@ func (e *env) writeFiles(t *testing.T, identitiesPath, grantsPath string, grants
 		gbody += "  []\n"
 	}
 	for _, g := range grants {
-		gbody += fmt.Sprintf("  - device: %s\n    gcs: %s\n    mode: full-duplex\n", g[0], g[1])
+		gbody += fmt.Sprintf("  - dm_link: %s\n    gcs: %s\n    mode: full-duplex\n", g[0], g[1])
 	}
 	if err := os.WriteFile(identitiesPath, []byte(idents), 0o644); err != nil {
 		t.Fatal(err)
@@ -206,20 +206,20 @@ func waitConnected(t *testing.T, r *Router, id string) {
 	t.Fatalf("%s not connected", id)
 }
 
-func openOK(t *testing.T, gcs *client, deviceID string) uint32 {
+func openOK(t *testing.T, gcs *client, dmLinkID string) uint32 {
 	t.Helper()
-	gcs.write(t, tunnel.OpenSession{DeviceID: deviceID})
+	gcs.write(t, tunnel.OpenSession{DMLinkID: dmLinkID})
 	msg := gcs.read(t)
 	ok, good := msg.(tunnel.SessionOK)
-	if !good || ok.Session == 0 || ok.DeviceID != deviceID {
+	if !good || ok.Session == 0 || ok.DMLinkID != dmLinkID {
 		t.Fatalf("SESSION_OK = %#v", msg)
 	}
 	return ok.Session
 }
 
-func openDeny(t *testing.T, gcs *client, deviceID string, want tunnel.DenyReason) {
+func openDeny(t *testing.T, gcs *client, dmLinkID string, want tunnel.DenyReason) {
 	t.Helper()
-	gcs.write(t, tunnel.OpenSession{DeviceID: deviceID})
+	gcs.write(t, tunnel.OpenSession{DMLinkID: dmLinkID})
 	msg := gcs.read(t)
 	deny, good := msg.(tunnel.SessionDeny)
 	if !good || deny.Reason != want {
@@ -229,11 +229,11 @@ func openDeny(t *testing.T, gcs *client, deviceID string, want tunnel.DenyReason
 
 func TestFullDuplexPayload(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	sid := openOK(t, gcs, "device-a")
 
@@ -254,12 +254,12 @@ func TestFullDuplexPayload(t *testing.T) {
 
 func TestUnauthorizedGCSSeesNoDeviceBytes(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 		idRec{"gcs-b", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcsA := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	gcsB := dialHello(t, r, e, "gcs-b", tunnel.RoleGCS)
 	openOK(t, gcsA, "device-a")
@@ -271,14 +271,14 @@ func TestUnauthorizedGCSSeesNoDeviceBytes(t *testing.T) {
 
 func TestTwoPairsIsolated(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
-		idRec{"device-b", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
+		idRec{"device-b", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 		idRec{"gcs-b", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}, {"device-b", "gcs-b"}})
-	d1 := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
-	d2 := dialHello(t, r, e, "device-b", tunnel.RoleDevice)
+	d1 := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
+	d2 := dialHello(t, r, e, "device-b", tunnel.RoleDMLink)
 	g1 := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	g2 := dialHello(t, r, e, "gcs-b", tunnel.RoleGCS)
 	s1 := openOK(t, g1, "device-a")
@@ -298,17 +298,17 @@ func TestTwoPairsIsolated(t *testing.T) {
 
 func TestDeviceOffline(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
-	openDeny(t, gcs, "device-a", tunnel.DenyDeviceOffline)
+	openDeny(t, gcs, "device-a", tunnel.DenyDMLinkOffline)
 }
 
 func TestPolicyUnavailableBeforeApply(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, false, nil)
@@ -318,18 +318,18 @@ func TestPolicyUnavailableBeforeApply(t *testing.T) {
 
 func TestZeroGrantsUnauthorized(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, nil)
-	_ = dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	_ = dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	openDeny(t, gcs, "device-a", tunnel.DenyUnauthorized)
 }
 
 func TestReloadBrokenYAMLKeepsPolicy(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	dir := t.TempDir()
@@ -340,7 +340,7 @@ func TestReloadBrokenYAMLKeepsPolicy(t *testing.T) {
 	if err := r.Reload(idents, grants); err != nil {
 		t.Fatal(err)
 	}
-	_ = dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	_ = dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	if err := os.WriteFile(grants, []byte("not: [ yaml"), 0o644); err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func TestReloadBrokenYAMLKeepsPolicy(t *testing.T) {
 
 func TestReloadRemovedGrantRevokesSession(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	dir := t.TempDir()
@@ -364,7 +364,7 @@ func TestReloadRemovedGrantRevokesSession(t *testing.T) {
 	if err := r.Reload(idents, grants); err != nil {
 		t.Fatal(err)
 	}
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	openOK(t, gcs, "device-a")
 
@@ -381,18 +381,18 @@ func TestReloadRemovedGrantRevokesSession(t *testing.T) {
 	gcs.readNone(t, 40*time.Millisecond)
 	dev.write(t, tunnel.Health{})
 	if !r.Connected("device-a") {
-		t.Fatal("device connection was closed")
+		t.Fatal("dm_link connection was closed")
 	}
 	openDeny(t, gcs, "device-a", tunnel.DenyUnauthorized)
 }
 
 func TestUnknownCertAndMismatchedHello(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	ghostOut := filepath.Join(e.dir, "ghost")
-	if _, err := e.ca.IssueClient(ghostOut, "ghost", mtls.RoleDevice, devcert.LeafValidity()); err != nil {
+	if _, err := e.ca.IssueClient(ghostOut, "ghost", mtls.RoleDMLink, devcert.LeafValidity()); err != nil {
 		t.Fatal(err)
 	}
 	ghost, err := tls.LoadX509KeyPair(filepath.Join(ghostOut, "client.pem"), filepath.Join(ghostOut, "client.key"))
@@ -410,7 +410,7 @@ func TestUnknownCertAndMismatchedHello(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeMsg(t, c, tunnel.Hello{Role: tunnel.RoleDevice, ID: "ghost"})
+	writeMsg(t, c, tunnel.Hello{Role: tunnel.RoleDMLink, ID: "ghost"})
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("unknown cert stayed open")
@@ -442,11 +442,11 @@ func TestUnknownCertAndMismatchedHello(t *testing.T) {
 
 func TestDeviceDisconnectSendsCloseToGCS(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	sid := openOK(t, gcs, "device-a")
 
@@ -460,7 +460,7 @@ func TestDeviceDisconnectSendsCloseToGCS(t *testing.T) {
 		t.Fatalf("sessions=%d", r.Stats().Sessions)
 	}
 
-	dev2 := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev2 := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	sid2 := openOK(t, gcs, "device-a")
 	if sid2 == 0 {
 		t.Fatal("expected new session")
@@ -477,26 +477,26 @@ func TestDeviceDisconnectSendsCloseToGCS(t *testing.T) {
 
 func TestDeviceDATAWithoutSessionKeepsConnection(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 	dev.write(t, tunnel.Data{Payload: []byte("early")})
 	gcs.readNone(t, 40*time.Millisecond)
 	if !r.Connected("device-a") {
-		t.Fatal("device dropped")
+		t.Fatal("dm_link dropped")
 	}
 }
 
 func TestHealthEchoesToSenderNotPeer(t *testing.T) {
 	e := setupEnv(t,
-		idRec{"device-a", mtls.RoleDevice},
+		idRec{"device-a", mtls.RoleDMLink},
 		idRec{"gcs-a", mtls.RoleGCS},
 	)
 	r := e.start(t, true, [][2]string{{"device-a", "gcs-a"}})
-	dev := dialHello(t, r, e, "device-a", tunnel.RoleDevice)
+	dev := dialHello(t, r, e, "device-a", tunnel.RoleDMLink)
 	gcs := dialHello(t, r, e, "gcs-a", tunnel.RoleGCS)
 
 	dev.write(t, tunnel.Health{})
@@ -506,7 +506,7 @@ func TestHealthEchoesToSenderNotPeer(t *testing.T) {
 	}
 	gcs.readNone(t, 40*time.Millisecond)
 	if !r.Connected("device-a") {
-		t.Fatal("device dropped")
+		t.Fatal("dm_link dropped")
 	}
 }
 

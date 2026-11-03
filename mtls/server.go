@@ -182,8 +182,8 @@ func helloMatches(h tunnel.Hello, id Identity) bool {
 		return false
 	}
 	switch id.Role {
-	case RoleDevice:
-		return h.Role == tunnel.RoleDevice
+	case RoleDMLink:
+		return h.Role == tunnel.RoleDMLink
 	case RoleGCS:
 		return h.Role == tunnel.RoleGCS
 	default:

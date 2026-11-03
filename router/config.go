@@ -65,13 +65,13 @@ type rawGrants struct {
 }
 
 type rawGrant struct {
-	Device string `yaml:"device"`
+	DMLink string `yaml:"dm_link"`
 	GCS    string `yaml:"gcs"`
 	Mode   string `yaml:"mode"`
 }
 
 type grantKey struct {
-	Device string
+	DMLink string
 	GCS    string
 }
 
@@ -139,11 +139,11 @@ type File struct {
 	Grants map[grantKey]struct{}
 }
 
-func (f *File) hasGrant(deviceID, gcsID string) bool {
+func (f *File) hasGrant(dmLinkID, gcsID string) bool {
 	if f == nil {
 		return false
 	}
-	_, ok := f.Grants[grantKey{Device: deviceID, GCS: gcsID}]
+	_, ok := f.Grants[grantKey{DMLink: dmLinkID, GCS: gcsID}]
 	return ok
 }
 
@@ -410,7 +410,7 @@ func parseGrants(raw []byte, byID map[string]mtls.Identity) (map[grantKey]struct
 		if !validGrant(g, byID) {
 			return nil, ErrInvalidConfig
 		}
-		grants[grantKey{Device: g.Device, GCS: g.GCS}] = struct{}{}
+		grants[grantKey{DMLink: g.DMLink, GCS: g.GCS}] = struct{}{}
 	}
 	return grants, nil
 }
@@ -427,9 +427,9 @@ func validGrant(g rawGrant, byID map[string]mtls.Identity) bool {
 	if g.Mode != modeFullDuplex {
 		return false
 	}
-	dev, okDev := byID[g.Device]
+	dev, okDev := byID[g.DMLink]
 	gcs, okGCS := byID[g.GCS]
-	return okDev && okGCS && dev.Role == mtls.RoleDevice && gcs.Role == mtls.RoleGCS
+	return okDev && okGCS && dev.Role == mtls.RoleDMLink && gcs.Role == mtls.RoleGCS
 }
 
 // rejectProcessKeys rejects settings keys plus extra (the other policy document).

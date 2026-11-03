@@ -31,14 +31,14 @@ const (
 	keyPerm      = 0o600
 )
 
-// RoleDevice and RoleGCS are the only client roles.
+// RoleDMLink and RoleGCS are the only client roles.
 const (
-	RoleDevice = "device"
+	RoleDMLink = "dm_link"
 	RoleGCS    = "gcs"
 )
 
 var (
-	ErrInvalidRole = errors.New("devcert: role must be device or gcs")
+	ErrInvalidRole = errors.New("devcert: role must be dm_link or gcs")
 	ErrInvalidID   = errors.New("devcert: id is required")
 	ErrInvalidDNS  = errors.New("devcert: dns name is required")
 )
@@ -128,7 +128,7 @@ func (ca *CA) IssueClient(out, id, role string, v Validity) (string, error) {
 	if id == "" {
 		return "", ErrInvalidID
 	}
-	if role != RoleDevice && role != RoleGCS {
+	if role != RoleDMLink && role != RoleGCS {
 		return "", ErrInvalidRole
 	}
 	key, der, err := ca.issue(pkix.Name{CommonName: id}, v, nil, x509.ExtKeyUsageClientAuth)

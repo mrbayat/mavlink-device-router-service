@@ -9,7 +9,7 @@ import (
 // Stats is a concurrent-safe snapshot of router counters.
 type Stats struct {
 	Connections int
-	Devices     int
+	DMLinks     int
 	GCS         int
 	Sessions    int
 	Drops       uint64
@@ -19,18 +19,18 @@ type Stats struct {
 func (r *Router) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var devices, gcs int
+	var dmLinks, gcs int
 	for _, ep := range r.conns {
 		switch ep.ident.Role {
-		case mtls.RoleDevice:
-			devices++
+		case mtls.RoleDMLink:
+			dmLinks++
 		case mtls.RoleGCS:
 			gcs++
 		}
 	}
 	return Stats{
 		Connections: len(r.conns),
-		Devices:     devices,
+		DMLinks:     dmLinks,
 		GCS:         gcs,
 		Sessions:    len(r.sessions),
 		Drops:       r.drops,

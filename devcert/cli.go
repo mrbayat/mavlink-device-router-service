@@ -67,7 +67,7 @@ func runClient(args []string, stdout, stderr io.Writer) int {
 	fs := cmdFlags("client", stderr)
 	caDir := fs.String("ca", "", "CA directory")
 	id := fs.String("id", "", "client id")
-	role := fs.String("role", "", "device or gcs")
+	role := fs.String("role", "", "dm_link or gcs")
 	out := fs.String("out", "", "output directory")
 	if err := fs.Parse(args); err != nil {
 		return 2

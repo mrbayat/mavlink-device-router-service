@@ -15,7 +15,7 @@ import (
 const (
 	EventPublished = "router.policy.published"
 	modeFullDuplex = "full-duplex"
-	roleDevice     = "device"
+	roleDMLink     = "dm_link"
 	roleGCS        = "gcs"
 	fingerprintLen = 64
 )
@@ -148,7 +148,7 @@ func normalizeSnapshot(cfg RouterConfig) (Snapshot, error) {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
 		ep.Fingerprint = fp
-		byID[ep.ID] = roleDevice
+		byID[ep.ID] = roleDMLink
 		seenFP[fp] = struct{}{}
 		outDM = append(outDM, ep)
 	}
@@ -183,7 +183,7 @@ func normalizeSnapshot(cfg RouterConfig) (Snapshot, error) {
 		dmRole, okDM := byID[c.DMLink]
 		gcsRole, okGCS := byID[c.GCS]
 		key := c.DMLink + "\x00" + c.GCS
-		if c.Mode != modeFullDuplex || !okDM || !okGCS || dmRole != roleDevice || gcsRole != roleGCS {
+		if c.Mode != modeFullDuplex || !okDM || !okGCS || dmRole != roleDMLink || gcsRole != roleGCS {
 			return Snapshot{}, ErrInvalidSnapshot
 		}
 		if _, dup := seenPair[key]; dup {

@@ -80,7 +80,7 @@ func fileFromSnapshot(snap policy.Snapshot) *File {
 	byID := make(map[string]mtls.Identity, n)
 	grants := make(map[grantKey]struct{}, len(cfg.Connections))
 	for _, ep := range cfg.DMLink {
-		ident := mtls.Identity{ID: ep.ID, Role: mtls.RoleDevice, Fingerprint: ep.Fingerprint}
+		ident := mtls.Identity{ID: ep.ID, Role: mtls.RoleDMLink, Fingerprint: ep.Fingerprint}
 		table[ep.Fingerprint] = ident
 		byID[ep.ID] = ident
 	}
@@ -90,7 +90,7 @@ func fileFromSnapshot(snap policy.Snapshot) *File {
 		byID[ep.ID] = ident
 	}
 	for _, c := range cfg.Connections {
-		grants[grantKey{Device: c.DMLink, GCS: c.GCS}] = struct{}{}
+		grants[grantKey{DMLink: c.DMLink, GCS: c.GCS}] = struct{}{}
 	}
 	return &File{Idents: table, ByID: byID, Grants: grants}
 }

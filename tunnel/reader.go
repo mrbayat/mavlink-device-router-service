@@ -155,13 +155,13 @@ func decodePayload(typ Type, session uint32, payload []byte) (Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		return OpenSession{DeviceID: id}, nil
+		return OpenSession{DMLinkID: id}, nil
 	case TypeSessionOK:
 		id, err := utf8String(payload)
 		if err != nil {
 			return nil, err
 		}
-		return SessionOK{Session: session, DeviceID: id}, nil
+		return SessionOK{Session: session, DMLinkID: id}, nil
 	case TypeSessionDeny:
 		reason := DenyReason(payload[0])
 		if !validDeny(reason) {

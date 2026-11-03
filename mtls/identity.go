@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	RoleDevice = "device"
+	RoleDMLink = "dm_link"
 	RoleGCS    = "gcs"
 )
 
@@ -53,7 +53,7 @@ func ParseIdentities(raw []byte) (Table, error) {
 	out := make(Table, len(doc.Identities))
 	seenID := make(map[string]struct{}, len(doc.Identities))
 	for _, rec := range doc.Identities {
-		if rec.ID == "" || (rec.Role != RoleDevice && rec.Role != RoleGCS) {
+		if rec.ID == "" || (rec.Role != RoleDMLink && rec.Role != RoleGCS) {
 			return nil, ErrInvalidIdentities
 		}
 		fp, err := normalizeFingerprint(rec.Fingerprint)

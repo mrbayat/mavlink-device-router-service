@@ -1,4 +1,4 @@
-// Package router combines mTLS identity, file grants, and bidirectional DATA.
+// Package router combines mTLS identity, connection grants, and bidirectional DATA.
 package router
 
 import (
@@ -21,7 +21,7 @@ type Router struct {
 	conns    map[string]*endpoint
 	byFP     map[string]*endpoint
 	sessions map[uint32]*session
-	byDevice map[string]uint32
+	byDMLink map[string]uint32
 	byGCS    map[string]uint32
 	nextSess uint32
 	drops    uint64
@@ -30,7 +30,7 @@ type Router struct {
 
 type session struct {
 	id       uint32
-	deviceID string
+	dmLinkID string
 	gcsID    string
 }
 
@@ -49,7 +49,7 @@ func New(cert tls.Certificate, clientCAs *x509.CertPool, opts ...Option) *Router
 		conns:    make(map[string]*endpoint),
 		byFP:     make(map[string]*endpoint),
 		sessions: make(map[uint32]*session),
-		byDevice: make(map[string]uint32),
+		byDMLink: make(map[string]uint32),
 		byGCS:    make(map[string]uint32),
 	}
 	for _, opt := range opts {
@@ -109,7 +109,7 @@ func (r *Router) Apply(f *File) {
 	r.mu.Lock()
 	r.policy = f
 	for _, s := range r.sessions {
-		if !f.hasGrant(s.deviceID, s.gcsID) {
+		if !f.hasGrant(s.dmLinkID, s.gcsID) {
 			revoked = append(revoked, s)
 		}
 	}
@@ -248,7 +248,7 @@ func (r *Router) readHello(rd *tunnel.Reader, fp string) (mtls.Identity, bool) {
 func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
 	switch m := msg.(type) {
 	case tunnel.OpenSession:
-		r.openSession(ep, m.DeviceID)
+		r.openSession(ep, m.DMLinkID)
 	case tunnel.Data:
 		r.forward(ep, m)
 	case tunnel.Health:
@@ -257,42 +257,42 @@ func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
 	}
 }
 
-func (r *Router) openSession(ep *endpoint, deviceID string) {
+func (r *Router) openSession(ep *endpoint, dmLinkID string) {
 	if ep.ident.Role != mtls.RoleGCS {
 		ep.deny(tunnel.DenyBadRequest)
 		return
 	}
-	sid, reason := r.tryOpen(ep.ident.ID, deviceID)
+	sid, reason := r.tryOpen(ep.ident.ID, dmLinkID)
 	if reason != 0 {
 		ep.deny(reason)
 		return
 	}
-	_ = ep.write(tunnel.SessionOK{Session: sid, DeviceID: deviceID})
-	r.log.event("event", "session_open", "device", deviceID, "gcs", ep.ident.ID, "session", formatUint(sid))
+	_ = ep.write(tunnel.SessionOK{Session: sid, DMLinkID: dmLinkID})
+	r.log.event("event", "session_open", "dm_link", dmLinkID, "gcs", ep.ident.ID, "session", formatUint(sid))
 }
 
-func (r *Router) tryOpen(gcsID, deviceID string) (uint32, tunnel.DenyReason) {
+func (r *Router) tryOpen(gcsID, dmLinkID string) (uint32, tunnel.DenyReason) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.policy == nil {
 		return 0, tunnel.DenyPolicyUnavailable
 	}
-	devIdent, known := r.policy.ByID[deviceID]
-	if !known || devIdent.Role != mtls.RoleDevice || !r.policy.hasGrant(deviceID, gcsID) {
+	devIdent, known := r.policy.ByID[dmLinkID]
+	if !known || devIdent.Role != mtls.RoleDMLink || !r.policy.hasGrant(dmLinkID, gcsID) {
 		return 0, tunnel.DenyUnauthorized
 	}
-	dev, online := r.conns[deviceID]
-	if !online || dev.ident.Role != mtls.RoleDevice {
-		return 0, tunnel.DenyDeviceOffline
+	dev, online := r.conns[dmLinkID]
+	if !online || dev.ident.Role != mtls.RoleDMLink {
+		return 0, tunnel.DenyDMLinkOffline
 	}
-	_, deviceTaken := r.byDevice[deviceID]
+	_, dmLinkTaken := r.byDMLink[dmLinkID]
 	_, gcsTaken := r.byGCS[gcsID]
-	if deviceTaken || gcsTaken {
+	if dmLinkTaken || gcsTaken {
 		return 0, tunnel.DenyBadRequest
 	}
 	sid := r.allocSessionLocked()
-	r.sessions[sid] = &session{id: sid, deviceID: deviceID, gcsID: gcsID}
-	r.byDevice[deviceID] = sid
+	r.sessions[sid] = &session{id: sid, dmLinkID: dmLinkID, gcsID: gcsID}
+	r.byDMLink[dmLinkID] = sid
 	r.byGCS[gcsID] = sid
 	return sid, 0
 }
@@ -312,8 +312,8 @@ func (r *Router) forward(ep *endpoint, d tunnel.Data) {
 
 func (r *Router) forwardPeerLocked(ep *endpoint, inSess uint32) (*endpoint, uint32) {
 	switch ep.ident.Role {
-	case mtls.RoleDevice:
-		sid, ok := r.byDevice[ep.ident.ID]
+	case mtls.RoleDMLink:
+		sid, ok := r.byDMLink[ep.ident.ID]
 		if !ok || inSess != 0 {
 			return nil, 0
 		}
@@ -328,7 +328,7 @@ func (r *Router) forwardPeerLocked(ep *endpoint, inSess uint32) (*endpoint, uint
 		if inSess != s.id {
 			return nil, 0
 		}
-		return r.conns[s.deviceID], 0
+		return r.conns[s.dmLinkID], 0
 	default:
 		return nil, 0
 	}
@@ -373,7 +373,7 @@ func (r *Router) dropConnLocked(ep *endpoint) []closeNotice {
 	if r.byFP[ep.ident.Fingerprint] == ep {
 		delete(r.byFP, ep.ident.Fingerprint)
 	}
-	if sid, ok := r.byDevice[ep.ident.ID]; ok {
+	if sid, ok := r.byDMLink[ep.ident.ID]; ok {
 		if s := r.sessions[sid]; s != nil {
 			notices = append(notices, closeNotice{peerID: s.gcsID, reason: tunnel.CloseNormal})
 		}
@@ -381,7 +381,7 @@ func (r *Router) dropConnLocked(ep *endpoint) []closeNotice {
 	}
 	if sid, ok := r.byGCS[ep.ident.ID]; ok {
 		if s := r.sessions[sid]; s != nil {
-			notices = append(notices, closeNotice{peerID: s.deviceID, reason: tunnel.CloseNormal})
+			notices = append(notices, closeNotice{peerID: s.dmLinkID, reason: tunnel.CloseNormal})
 		}
 		r.freeSessionLocked(sid, "disconnect")
 	}
@@ -394,9 +394,9 @@ func (r *Router) freeSessionLocked(sid uint32, reason string) {
 		return
 	}
 	delete(r.sessions, sid)
-	delete(r.byDevice, s.deviceID)
+	delete(r.byDMLink, s.dmLinkID)
 	delete(r.byGCS, s.gcsID)
-	r.log.event("event", "session_close", "device", s.deviceID, "gcs", s.gcsID, "reason", reason)
+	r.log.event("event", "session_close", "dm_link", s.dmLinkID, "gcs", s.gcsID, "reason", reason)
 }
 
 func (r *Router) allocSessionLocked() uint32 {
@@ -417,8 +417,8 @@ func helloMatches(h tunnel.Hello, id mtls.Identity) bool {
 
 func roleOf(role tunnel.Role) string {
 	switch role {
-	case tunnel.RoleDevice:
-		return mtls.RoleDevice
+	case tunnel.RoleDMLink:
+		return mtls.RoleDMLink
 	case tunnel.RoleGCS:
 		return mtls.RoleGCS
 	default:

@@ -86,7 +86,7 @@ func marshalData(m Data) (Type, uint32, []byte, error) {
 }
 
 func marshalOpenSession(m OpenSession) (Type, uint32, []byte, error) {
-	payload, err := idBytes(m.DeviceID)
+	payload, err := idBytes(m.DMLinkID)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -97,7 +97,7 @@ func marshalSessionOK(m SessionOK) (Type, uint32, []byte, error) {
 	if m.Session == 0 {
 		return 0, 0, nil, ErrInvalidFrame
 	}
-	payload, err := idBytes(m.DeviceID)
+	payload, err := idBytes(m.DMLinkID)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -166,7 +166,7 @@ func copyBytes(b []byte) []byte {
 	return out
 }
 
-func validRole(r Role) bool { return r == RoleDevice || r == RoleGCS }
+func validRole(r Role) bool { return r == RoleDMLink || r == RoleGCS }
 func validDeny(r DenyReason) bool {
 	return r >= DenyUnauthorized && r <= DenyBadRequest
 }

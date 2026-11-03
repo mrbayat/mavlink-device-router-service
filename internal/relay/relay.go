@@ -1,4 +1,4 @@
-// Package relay forwards Tunnel DATA payloads between a bound device and GCS pair.
+// Package relay forwards Tunnel DATA payloads between a bound DM Link and GCS pair.
 package relay
 
 import (
@@ -10,14 +10,14 @@ import (
 )
 
 const (
-	maxDeviceToGCS = 256
-	maxGCSToDevice = 32
+	maxDMLinkToGCS = 256
+	maxGCSToDMLink = 32
 )
 
 // Stats counts dropped DATA frames per direction.
 type Stats struct {
-	DeviceToGCSDrops uint64
-	GCSToDeviceDrops uint64
+	DMLinkToGCSDrops uint64
+	GCSToDMLinkDrops uint64
 }
 
 // Relay connects two Tunnel connections and forwards DATA between a bound pair.
@@ -26,7 +26,7 @@ type Relay struct {
 
 	conns    map[string]*endpoint
 	bindings map[uint32]*binding
-	byDevice map[string]uint32
+	byDMLink map[string]uint32
 	byGCS    map[string]uint32
 	nextSess uint32
 	stats    Stats
@@ -35,12 +35,12 @@ type Relay struct {
 type direction int
 
 const (
-	deviceToGCS direction = iota
-	gcsToDevice
+	dmLinkToGCS direction = iota
+	gcsToDMLink
 )
 
 var (
-	// ErrInvalidBind is an empty id or a device and GCS with the same id.
+	// ErrInvalidBind is an empty id or a DM Link and GCS with the same id.
 	ErrInvalidBind = errors.New("relay: invalid bind")
 	// ErrBadHello means the first message was not a valid HELLO.
 	ErrBadHello = errors.New("relay: first message must be a valid HELLO")
@@ -48,14 +48,14 @@ var (
 
 type binding struct {
 	session  uint32
-	deviceID string
+	dmLinkID string
 	gcsID    string
 	d2g      *frameQueue
 	g2d      *frameQueue
 }
 
 func (b *binding) queue(dir direction) *frameQueue {
-	if dir == deviceToGCS {
+	if dir == dmLinkToGCS {
 		return b.d2g
 	}
 	return b.g2d
@@ -66,20 +66,20 @@ func New() *Relay {
 	return &Relay{
 		conns:    make(map[string]*endpoint),
 		bindings: make(map[uint32]*binding),
-		byDevice: make(map[string]uint32),
+		byDMLink: make(map[string]uint32),
 		byGCS:    make(map[string]uint32),
 	}
 }
 
-// Bind records that deviceID may exchange DATA with gcsID.
+// Bind records that dmLinkID may exchange DATA with gcsID.
 // Bind is safe to call while Serve is running and before either HELLO arrives.
-func (r *Relay) Bind(deviceID, gcsID string) (uint32, error) {
-	if deviceID == "" || gcsID == "" || deviceID == gcsID {
+func (r *Relay) Bind(dmLinkID, gcsID string) (uint32, error) {
+	if dmLinkID == "" || gcsID == "" || dmLinkID == gcsID {
 		return 0, ErrInvalidBind
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if sid, ok := r.byDevice[deviceID]; ok {
+	if sid, ok := r.byDMLink[dmLinkID]; ok {
 		r.freeBindingLocked(sid)
 	}
 	if sid, ok := r.byGCS[gcsID]; ok {
@@ -88,12 +88,12 @@ func (r *Relay) Bind(deviceID, gcsID string) (uint32, error) {
 	sid := r.allocSessionLocked()
 	r.bindings[sid] = &binding{
 		session:  sid,
-		deviceID: deviceID,
+		dmLinkID: dmLinkID,
 		gcsID:    gcsID,
-		d2g:      newQueue(maxDeviceToGCS, true),
-		g2d:      newQueue(maxGCSToDevice, false),
+		d2g:      newQueue(maxDMLinkToGCS, true),
+		g2d:      newQueue(maxGCSToDMLink, false),
 	}
-	r.byDevice[deviceID] = sid
+	r.byDMLink[dmLinkID] = sid
 	r.byGCS[gcsID] = sid
 	return sid, nil
 }
@@ -150,7 +150,7 @@ func acceptHello(rd *tunnel.Reader) (tunnel.Hello, error) {
 }
 
 func validRole(role tunnel.Role) bool {
-	return role == tunnel.RoleDevice || role == tunnel.RoleGCS
+	return role == tunnel.RoleDMLink || role == tunnel.RoleGCS
 }
 
 func (r *Relay) attach(hello tunnel.Hello, conn net.Conn) *endpoint {
@@ -185,9 +185,9 @@ func (r *Relay) forward(ep *endpoint, m tunnel.Data) {
 		return
 	}
 
-	want, peerID, dir := uint32(0), b.gcsID, deviceToGCS
+	want, peerID, dir := uint32(0), b.gcsID, dmLinkToGCS
 	if ep.role == tunnel.RoleGCS {
-		want, peerID, dir = b.session, b.deviceID, gcsToDevice
+		want, peerID, dir = b.session, b.dmLinkID, gcsToDMLink
 	}
 	if m.Session != want {
 		r.addDropsLocked(dir, 1)
@@ -203,8 +203,8 @@ func (r *Relay) livePairLocked(ep *endpoint) (*binding, bool) {
 	var sid uint32
 	var ok bool
 	switch ep.role {
-	case tunnel.RoleDevice:
-		sid, ok = r.byDevice[ep.id]
+	case tunnel.RoleDMLink:
+		sid, ok = r.byDMLink[ep.id]
 	case tunnel.RoleGCS:
 		sid, ok = r.byGCS[ep.id]
 	}
@@ -215,8 +215,8 @@ func (r *Relay) livePairLocked(ep *endpoint) (*binding, bool) {
 	if b == nil {
 		return nil, false
 	}
-	dev, gcs := r.conns[b.deviceID], r.conns[b.gcsID]
-	if dev == nil || gcs == nil || dev.role != tunnel.RoleDevice || gcs.role != tunnel.RoleGCS {
+	dev, gcs := r.conns[b.dmLinkID], r.conns[b.gcsID]
+	if dev == nil || gcs == nil || dev.role != tunnel.RoleDMLink || gcs.role != tunnel.RoleGCS {
 		return nil, false
 	}
 	if ep != dev && ep != gcs {
@@ -238,7 +238,7 @@ func (r *Relay) takeOutbound(ep *endpoint) ([]byte, uint32, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	if ep.role == tunnel.RoleDevice {
+	if ep.role == tunnel.RoleDMLink {
 		p, ok := b.g2d.pop()
 		return p, 0, ok
 	}
@@ -259,7 +259,7 @@ func (r *Relay) allocSessionLocked() uint32 {
 }
 
 func (r *Relay) dropBindingsForIDLocked(id string) {
-	if sid, ok := r.byDevice[id]; ok {
+	if sid, ok := r.byDMLink[id]; ok {
 		r.freeBindingLocked(sid)
 	}
 	if sid, ok := r.byGCS[id]; ok {
@@ -272,10 +272,10 @@ func (r *Relay) freeBindingLocked(sid uint32) {
 	if !ok {
 		return
 	}
-	r.addDropsLocked(deviceToGCS, b.d2g.clear())
-	r.addDropsLocked(gcsToDevice, b.g2d.clear())
+	r.addDropsLocked(dmLinkToGCS, b.d2g.clear())
+	r.addDropsLocked(gcsToDMLink, b.g2d.clear())
 	delete(r.bindings, sid)
-	delete(r.byDevice, b.deviceID)
+	delete(r.byDMLink, b.dmLinkID)
 	delete(r.byGCS, b.gcsID)
 }
 
@@ -284,16 +284,16 @@ func (r *Relay) addDropsLocked(dir direction, n int) {
 		return
 	}
 	switch dir {
-	case deviceToGCS:
-		r.stats.DeviceToGCSDrops += uint64(n)
-	case gcsToDevice:
-		r.stats.GCSToDeviceDrops += uint64(n)
+	case dmLinkToGCS:
+		r.stats.DMLinkToGCSDrops += uint64(n)
+	case gcsToDMLink:
+		r.stats.GCSToDMLinkDrops += uint64(n)
 	}
 }
 
 func dirForRole(role tunnel.Role) direction {
 	if role == tunnel.RoleGCS {
-		return gcsToDevice
+		return gcsToDMLink
 	}
-	return deviceToGCS
+	return dmLinkToGCS
 }

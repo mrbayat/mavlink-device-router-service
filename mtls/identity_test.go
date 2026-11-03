@@ -5,15 +5,15 @@ import "testing"
 func TestParseIdentitiesRejectsBadRecords(t *testing.T) {
 	fp := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	fp2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	ok := []byte("identities:\n  - id: device-a\n    role: device\n    fingerprint: " + fp + "\n")
+	ok := []byte("identities:\n  - id: device-a\n    role: dm_link\n    fingerprint: " + fp + "\n")
 	if _, err := ParseIdentities(ok); err != nil {
 		t.Fatal(err)
 	}
 	cases := []string{
-		"identities:\n  - id: \"\"\n    role: device\n    fingerprint: " + fp + "\n",
+		"identities:\n  - id: \"\"\n    role: dm_link\n    fingerprint: " + fp + "\n",
 		"identities:\n  - id: device-a\n    role: router\n    fingerprint: " + fp + "\n",
-		"identities:\n  - id: a\n    role: device\n    fingerprint: " + fp + "\n  - id: a\n    role: gcs\n    fingerprint: " + fp2 + "\n",
-		"identities:\n  - id: a\n    role: device\n    fingerprint: " + fp + "\n  - id: b\n    role: gcs\n    fingerprint: " + fp + "\n",
+		"identities:\n  - id: a\n    role: dm_link\n    fingerprint: " + fp + "\n  - id: a\n    role: gcs\n    fingerprint: " + fp2 + "\n",
+		"identities:\n  - id: a\n    role: dm_link\n    fingerprint: " + fp + "\n  - id: b\n    role: gcs\n    fingerprint: " + fp + "\n",
 	}
 	for _, raw := range cases {
 		if _, err := ParseIdentities([]byte(raw)); err == nil {

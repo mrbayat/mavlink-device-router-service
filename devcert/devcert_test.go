@@ -24,7 +24,7 @@ func TestRunClientDoesNotCopyKeyToServerOrCA(t *testing.T) {
 	if code := Run([]string{"server", "--ca", caDir, "--dns", "router.local", "--out", srvDir}, &stdout, io.Discard); code != 0 {
 		t.Fatal("server")
 	}
-	if code := Run([]string{"client", "--ca", caDir, "--id", "device-a", "--role", "device", "--out", cliDir}, &stdout, io.Discard); code != 0 {
+	if code := Run([]string{"client", "--ca", caDir, "--id", "device-a", "--role", "dm_link", "--out", cliDir}, &stdout, io.Discard); code != 0 {
 		t.Fatal("client")
 	}
 	fp := strings.TrimSpace(stdout.String())
@@ -104,7 +104,7 @@ func TestExpiredClientCert(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
-	if _, err := ca.IssueClient(out, "old", RoleDevice, ExpiredValidity()); err != nil {
+	if _, err := ca.IssueClient(out, "old", RoleDMLink, ExpiredValidity()); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(out, clientCertFile))

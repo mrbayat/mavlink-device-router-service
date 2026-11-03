@@ -110,7 +110,7 @@ func TestBidirectionalHeartbeat(t *testing.T) {
 	if err != nil || sid == 0 {
 		t.Fatalf("Bind: sid=%d err=%v", sid, err)
 	}
-	dev := startPeer(t, r, tunnel.RoleDevice, "uav")
+	dev := startPeer(t, r, tunnel.RoleDMLink, "uav")
 	gcs := startPeer(t, r, tunnel.RoleGCS, "gcs")
 
 	writeMsg(t, dev, tunnel.Data{Session: 0, Payload: heartbeat})
@@ -138,7 +138,7 @@ func TestHelloAndHealthNotForwarded(t *testing.T) {
 	if _, err := r.Bind("uav", "gcs"); err != nil {
 		t.Fatal(err)
 	}
-	dev := startPeer(t, r, tunnel.RoleDevice, "uav")
+	dev := startPeer(t, r, tunnel.RoleDMLink, "uav")
 	gcs := startPeer(t, r, tunnel.RoleGCS, "gcs")
 
 	readNone(t, gcs, 40*time.Millisecond)
@@ -156,7 +156,7 @@ func TestDropAfterPeerClose(t *testing.T) {
 	if _, err := r.Bind("uav", "gcs"); err != nil {
 		t.Fatal(err)
 	}
-	dev := startPeer(t, r, tunnel.RoleDevice, "uav")
+	dev := startPeer(t, r, tunnel.RoleDMLink, "uav")
 	gcs := startPeer(t, r, tunnel.RoleGCS, "gcs")
 	writeMsg(t, dev, tunnel.Data{Payload: heartbeat})
 	_ = readData(t, gcs)
@@ -166,7 +166,7 @@ func TestDropAfterPeerClose(t *testing.T) {
 
 	before := r.Stats()
 	writeMsg(t, dev, tunnel.Data{Payload: []byte{0x11, 0x22}})
-	waitDrops(t, r, func(s Stats) bool { return s.DeviceToGCSDrops > before.DeviceToGCSDrops })
+	waitDrops(t, r, func(s Stats) bool { return s.DMLinkToGCSDrops > before.DMLinkToGCSDrops })
 
 	gcs2 := startPeer(t, r, tunnel.RoleGCS, "gcs")
 	if _, err := r.Bind("uav", "gcs"); err != nil {
@@ -183,21 +183,21 @@ func TestDeviceToGCSQueueDropsOldest(t *testing.T) {
 	}
 	r.mu.Lock()
 	b := r.bindings[sid]
-	for i := 0; i < maxDeviceToGCS; i++ {
-		r.enqueueLocked(b, deviceToGCS, []byte{byte(i)})
+	for i := 0; i < maxDMLinkToGCS; i++ {
+		r.enqueueLocked(b, dmLinkToGCS, []byte{byte(i)})
 	}
-	if len(b.d2g.payloads) != maxDeviceToGCS {
+	if len(b.d2g.payloads) != maxDMLinkToGCS {
 		r.mu.Unlock()
 		t.Fatalf("len = %d", len(b.d2g.payloads))
 	}
-	r.enqueueLocked(b, deviceToGCS, []byte{0xff})
+	r.enqueueLocked(b, dmLinkToGCS, []byte{0xff})
 	first := b.d2g.payloads[0]
 	last := b.d2g.payloads[len(b.d2g.payloads)-1]
 	n := len(b.d2g.payloads)
-	drops := r.stats.DeviceToGCSDrops
+	drops := r.stats.DMLinkToGCSDrops
 	r.mu.Unlock()
 
-	if n != maxDeviceToGCS {
+	if n != maxDMLinkToGCS {
 		t.Fatalf("queue grew to %d", n)
 	}
 	if !bytes.Equal(first, []byte{1}) {
@@ -207,7 +207,7 @@ func TestDeviceToGCSQueueDropsOldest(t *testing.T) {
 		t.Fatalf("new frame missing, last=%x", last)
 	}
 	if drops != 1 {
-		t.Fatalf("DeviceToGCSDrops = %d, want 1", drops)
+		t.Fatalf("DMLinkToGCSDrops = %d, want 1", drops)
 	}
 }
 
@@ -219,24 +219,24 @@ func TestGCSToDeviceQueueDropsNewest(t *testing.T) {
 	}
 	r.mu.Lock()
 	b := r.bindings[sid]
-	for i := 0; i < maxGCSToDevice; i++ {
-		r.enqueueLocked(b, gcsToDevice, []byte{byte(i)})
+	for i := 0; i < maxGCSToDMLink; i++ {
+		r.enqueueLocked(b, gcsToDMLink, []byte{byte(i)})
 	}
-	r.enqueueLocked(b, gcsToDevice, []byte{0xff})
+	r.enqueueLocked(b, gcsToDMLink, []byte{0xff})
 	first := append([]byte(nil), b.g2d.payloads[0]...)
 	last := append([]byte(nil), b.g2d.payloads[len(b.g2d.payloads)-1]...)
 	n := len(b.g2d.payloads)
-	drops := r.stats.GCSToDeviceDrops
+	drops := r.stats.GCSToDMLinkDrops
 	r.mu.Unlock()
 
-	if n != maxGCSToDevice {
+	if n != maxGCSToDMLink {
 		t.Fatalf("queue grew to %d", n)
 	}
-	if !bytes.Equal(first, []byte{0}) || !bytes.Equal(last, []byte{byte(maxGCSToDevice - 1)}) {
+	if !bytes.Equal(first, []byte{0}) || !bytes.Equal(last, []byte{byte(maxGCSToDMLink - 1)}) {
 		t.Fatalf("queue changed after drop-newest: first=%x last=%x", first, last)
 	}
 	if drops != 1 {
-		t.Fatalf("GCSToDeviceDrops = %d, want 1", drops)
+		t.Fatalf("GCSToDMLinkDrops = %d, want 1", drops)
 	}
 }
 
@@ -251,9 +251,9 @@ func TestTwoPairsIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dev1 := startPeer(t, r, tunnel.RoleDevice, "uav-1")
+	dev1 := startPeer(t, r, tunnel.RoleDMLink, "uav-1")
 	gcs1 := startPeer(t, r, tunnel.RoleGCS, "gcs-1")
-	dev2 := startPeer(t, r, tunnel.RoleDevice, "uav-2")
+	dev2 := startPeer(t, r, tunnel.RoleDMLink, "uav-2")
 	gcs2 := startPeer(t, r, tunnel.RoleGCS, "gcs-2")
 
 	p1 := []byte("pair-one")
@@ -281,7 +281,7 @@ func TestTwoPairsIsolated(t *testing.T) {
 func TestBindRejectsZeroSessionAndBadIDs(t *testing.T) {
 	r := New()
 	if _, err := r.Bind("", "gcs"); !errors.Is(err, ErrInvalidBind) {
-		t.Fatalf("empty device: %v", err)
+		t.Fatalf("empty dm_link: %v", err)
 	}
 	sid, err := r.Bind("uav", "gcs")
 	if err != nil || sid == 0 {

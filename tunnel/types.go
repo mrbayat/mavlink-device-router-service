@@ -35,7 +35,7 @@ const (
 type Role uint8
 
 const (
-	RoleDevice Role = 1
+	RoleDMLink Role = 1
 	RoleGCS    Role = 2
 )
 
@@ -44,7 +44,7 @@ type DenyReason uint8
 
 const (
 	DenyUnauthorized      DenyReason = 1
-	DenyDeviceOffline     DenyReason = 2
+	DenyDMLinkOffline     DenyReason = 2
 	DenyPolicyUnavailable DenyReason = 3
 	DenyBadRequest        DenyReason = 4
 )
@@ -97,9 +97,9 @@ type Data struct {
 func (m Data) Type() Type        { return TypeData }
 func (m Data) SessionID() uint32 { return m.Session }
 
-// OpenSession asks the router to bind a device. session_id is 0.
+// OpenSession asks the router to bind a DM Link. session_id is 0.
 type OpenSession struct {
-	DeviceID string
+	DMLinkID string
 }
 
 func (OpenSession) Type() Type        { return TypeOpenSession }
@@ -108,7 +108,7 @@ func (OpenSession) SessionID() uint32 { return 0 }
 // SessionOK assigns a non-zero session_id. The id is not repeated in the payload.
 type SessionOK struct {
 	Session  uint32
-	DeviceID string
+	DMLinkID string
 }
 
 func (m SessionOK) Type() Type        { return TypeSessionOK }

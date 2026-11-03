@@ -64,13 +64,13 @@ func readOne(t *testing.T, data []byte) Message {
 
 func TestRoundTripAllTypes(t *testing.T) {
 	cases := []Message{
-		Hello{Role: RoleDevice, ID: "pixhawk-1"},
+		Hello{Role: RoleDMLink, ID: "pixhawk-1"},
 		Hello{Role: RoleGCS, ID: "gcs-main"},
 		Health{},
 		Data{Session: 0, Payload: []byte{0xfe, 0x09, 0x00}},
 		Data{Session: 42, Payload: []byte{0xfd, 0x01, 0x02, 0x03}},
-		OpenSession{DeviceID: "device-a"},
-		SessionOK{Session: 7, DeviceID: "device-a"},
+		OpenSession{DMLinkID: "device-a"},
+		SessionOK{Session: 7, DMLinkID: "device-a"},
 		SessionDeny{Reason: DenyUnauthorized},
 		Close{Reason: CloseNormal, Text: "bye"},
 		Error{Reason: ErrorBadFrame, Text: "crc"},
@@ -99,7 +99,7 @@ func TestCloseAndErrorEmptyText(t *testing.T) {
 
 func TestTwoMessagesInOneBuffer(t *testing.T) {
 	first := mustEncode(t, Health{})
-	second := mustEncode(t, Hello{Role: RoleDevice, ID: "uav"})
+	second := mustEncode(t, Hello{Role: RoleDMLink, ID: "uav"})
 	buf := append(append([]byte{}, first...), second...)
 	r := NewReader(bytes.NewReader(buf))
 	a, err := r.ReadMessage()
@@ -220,10 +220,10 @@ func TestDataPayload281(t *testing.T) {
 
 func TestIDLength65(t *testing.T) {
 	long := strings.Repeat("a", 65)
-	if _, err := Encode(Hello{Role: RoleDevice, ID: long}); !errors.Is(err, ErrLimitExceeded) {
+	if _, err := Encode(Hello{Role: RoleDMLink, ID: long}); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("hello encode: %v", err)
 	}
-	if _, err := Encode(OpenSession{DeviceID: long}); !errors.Is(err, ErrLimitExceeded) {
+	if _, err := Encode(OpenSession{DMLinkID: long}); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("open encode: %v", err)
 	}
 	wire := raw(version, byte(TypeOpenSession), 0, 65, []byte(long))
@@ -234,17 +234,17 @@ func TestIDLength65(t *testing.T) {
 
 func TestInvalidUTF8ID(t *testing.T) {
 	bad := []byte{0xff, 0xfe}
-	if _, err := Encode(OpenSession{DeviceID: string(bad)}); !errors.Is(err, ErrInvalidFrame) {
+	if _, err := Encode(OpenSession{DMLinkID: string(bad)}); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("encode: %v", err)
 	}
-	wire := raw(version, byte(TypeHello), 0, 3, append([]byte{byte(RoleDevice)}, bad...))
+	wire := raw(version, byte(TypeHello), 0, 3, append([]byte{byte(RoleDMLink)}, bad...))
 	if _, err := NewReader(bytes.NewReader(wire)).ReadMessage(); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("decode: %v", err)
 	}
 }
 
 func TestSessionOKZeroSession(t *testing.T) {
-	if _, err := Encode(SessionOK{Session: 0, DeviceID: "dev"}); !errors.Is(err, ErrInvalidFrame) {
+	if _, err := Encode(SessionOK{Session: 0, DMLinkID: "dev"}); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("encode: %v", err)
 	}
 	wire := raw(version, byte(TypeSessionOK), 0, 3, []byte("dev"))

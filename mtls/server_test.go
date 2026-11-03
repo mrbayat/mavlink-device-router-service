@@ -169,10 +169,10 @@ func table(id, role, fp string) Table {
 
 func TestAcceptedMatchingHelloStaysOpen(t *testing.T) {
 	f := newFixture(t)
-	_, fp, cert := f.client(t, "device-a", RoleDevice, devcert.LeafValidity())
-	s := startServer(t, f, table("device-a", RoleDevice, fp))
+	_, fp, cert := f.client(t, "device-a", RoleDMLink, devcert.LeafValidity())
+	s := startServer(t, f, table("device-a", RoleDMLink, fp))
 	c := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{cert})
-	writeHello(t, c, "device-a", tunnel.RoleDevice)
+	writeHello(t, c, "device-a", tunnel.RoleDMLink)
 	waitRegistered(t, s, "device-a")
 	wire, err := tunnel.Encode(tunnel.Health{})
 	if err != nil {
@@ -193,7 +193,7 @@ func TestRejectForeignCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if _, err := other.IssueClient(dir, "device-a", RoleDevice, devcert.LeafValidity()); err != nil {
+	if _, err := other.IssueClient(dir, "device-a", RoleDMLink, devcert.LeafValidity()); err != nil {
 		t.Fatal(err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"))
@@ -211,7 +211,7 @@ func TestRejectForeignCA(t *testing.T) {
 
 func TestRejectExpiredClient(t *testing.T) {
 	f := newFixture(t)
-	_, _, cert := f.client(t, "old", RoleDevice, devcert.ExpiredValidity())
+	_, _, cert := f.client(t, "old", RoleDMLink, devcert.ExpiredValidity())
 	s := startServer(t, f, Table{})
 	mustRejectTLS(t, s, &tls.Config{
 		MinVersion:   tls.VersionTLS12,
@@ -233,10 +233,10 @@ func TestRejectMissingClientCert(t *testing.T) {
 
 func TestRejectUnknownFingerprint(t *testing.T) {
 	f := newFixture(t)
-	_, _, cert := f.client(t, "ghost", RoleDevice, devcert.LeafValidity())
+	_, _, cert := f.client(t, "ghost", RoleDMLink, devcert.LeafValidity())
 	s := startServer(t, f, Table{})
 	c := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{cert})
-	writeHello(t, c, "ghost", tunnel.RoleDevice)
+	writeHello(t, c, "ghost", tunnel.RoleDMLink)
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("unknown fingerprint stayed open")
@@ -248,10 +248,10 @@ func TestRejectUnknownFingerprint(t *testing.T) {
 
 func TestRejectMismatchedHello(t *testing.T) {
 	f := newFixture(t)
-	_, fp, cert := f.client(t, "device-a", RoleDevice, devcert.LeafValidity())
-	s := startServer(t, f, table("device-a", RoleDevice, fp))
+	_, fp, cert := f.client(t, "device-a", RoleDMLink, devcert.LeafValidity())
+	s := startServer(t, f, table("device-a", RoleDMLink, fp))
 	c := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{cert})
-	writeHello(t, c, "other", tunnel.RoleDevice)
+	writeHello(t, c, "other", tunnel.RoleDMLink)
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("mismatched HELLO stayed open")
@@ -271,14 +271,14 @@ func TestRejectMismatchedHello(t *testing.T) {
 
 func TestSecondHandshakeClosesFirst(t *testing.T) {
 	f := newFixture(t)
-	_, fp, cert := f.client(t, "device-a", RoleDevice, devcert.LeafValidity())
-	s := startServer(t, f, table("device-a", RoleDevice, fp))
+	_, fp, cert := f.client(t, "device-a", RoleDMLink, devcert.LeafValidity())
+	s := startServer(t, f, table("device-a", RoleDMLink, fp))
 	first := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{cert})
-	writeHello(t, first, "device-a", tunnel.RoleDevice)
+	writeHello(t, first, "device-a", tunnel.RoleDMLink)
 	waitRegistered(t, s, "device-a")
 
 	second := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{cert})
-	writeHello(t, second, "device-a", tunnel.RoleDevice)
+	writeHello(t, second, "device-a", tunnel.RoleDMLink)
 	_ = first.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := first.Read(make([]byte, 1)); err == nil {
 		t.Fatal("first connection stayed open")
@@ -298,7 +298,7 @@ func TestSecondHandshakeClosesFirst(t *testing.T) {
 
 func TestWrongServerName(t *testing.T) {
 	f := newFixture(t)
-	_, _, cert := f.client(t, "device-a", RoleDevice, devcert.LeafValidity())
+	_, _, cert := f.client(t, "device-a", RoleDMLink, devcert.LeafValidity())
 	s := startServer(t, f, Table{})
 	_, err := tls.Dial("tcp", s.Addr().String(), &tls.Config{
 		MinVersion:   tls.VersionTLS12,
@@ -313,16 +313,16 @@ func TestWrongServerName(t *testing.T) {
 
 func TestAcceptedClientsDoNotSeeEachOthersDATA(t *testing.T) {
 	f := newFixture(t)
-	_, fpA, certA := f.client(t, "device-a", RoleDevice, devcert.LeafValidity())
+	_, fpA, certA := f.client(t, "device-a", RoleDMLink, devcert.LeafValidity())
 	_, fpB, certB := f.client(t, "gcs-1", RoleGCS, devcert.LeafValidity())
 	idents := Table{
-		fpA: {ID: "device-a", Role: RoleDevice, Fingerprint: fpA},
+		fpA: {ID: "device-a", Role: RoleDMLink, Fingerprint: fpA},
 		fpB: {ID: "gcs-1", Role: RoleGCS, Fingerprint: fpB},
 	}
 	s := startServer(t, f, idents)
 	a := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{certA})
 	b := dial(t, s.Addr().String(), serverDNS, f.pool, []tls.Certificate{certB})
-	writeHello(t, a, "device-a", tunnel.RoleDevice)
+	writeHello(t, a, "device-a", tunnel.RoleDMLink)
 	writeHello(t, b, "gcs-1", tunnel.RoleGCS)
 	waitRegistered(t, s, "device-a")
 	waitRegistered(t, s, "gcs-1")
@@ -331,7 +331,7 @@ func TestAcceptedClientsDoNotSeeEachOthersDATA(t *testing.T) {
 	_ = b.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 	n, err := b.Read(make([]byte, 8))
 	if n > 0 {
-		t.Fatalf("gcs saw %d bytes from device DATA", n)
+		t.Fatalf("gcs saw %d bytes from dm_link DATA", n)
 	}
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
