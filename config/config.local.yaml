@@ -8,6 +8,7 @@ kafka:
   enabled: true
   dial_timeout: 5s
   policy_topic: mavlink.router.policy.events
+  presence_topic: mavlink.router.presence.events
   group_id: mavlink-device-router
 redis:
   enabled: true

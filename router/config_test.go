@@ -29,6 +29,7 @@ kafka:
   enabled: true
   dial_timeout: 5s
   policy_topic: mavlink.router.policy.events
+  presence_topic: mavlink.router.presence.events
   group_id: mavlink-device-router-test
 `
 
@@ -212,13 +213,15 @@ key_file: server.key
 
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
 	for i, extra := range []string{
-		"kafka:\n  enabled: true\n  dial_timeout: 0s\n  policy_topic: t\n  group_id: g\n",
-		"kafka:\n  enabled: true\n  dial_timeout: -1s\n  policy_topic: t\n  group_id: g\n",
-		"kafka:\n  enabled: true\n  dial_timeout: nope\n  policy_topic: t\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 0s\n  policy_topic: t\n  presence_topic: p\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: -1s\n  policy_topic: t\n  presence_topic: p\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: nope\n  policy_topic: t\n  presence_topic: p\n  group_id: g\n",
 		"kafka:\n  enabled: true\n  dial_timeout: 5s\n",
 		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: t\n",
 		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  group_id: g\n",
-		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: \"\"\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: \"\"\n  presence_topic: p\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: t\n  presence_topic: \"\"\n  group_id: g\n",
+		"kafka:\n  enabled: true\n  dial_timeout: 5s\n  policy_topic: t\n  group_id: g\n",
 	} {
 		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("invalid kafka case %d err=%v", i, err)
@@ -244,8 +247,8 @@ key_file: server.key
 	if !got.Kafka.Enabled || len(got.Kafka.Brokers) != 2 || got.Kafka.Brokers[0] != "127.0.0.1:9092" {
 		t.Fatalf("brokers=%v", got.Kafka.Brokers)
 	}
-	if got.Kafka.PolicyTopic != "mavlink.router.policy.events" || got.Kafka.GroupID != "mavlink-device-router-test" {
-		t.Fatalf("topic=%q group=%q", got.Kafka.PolicyTopic, got.Kafka.GroupID)
+	if got.Kafka.PolicyTopic != "mavlink.router.policy.events" || got.Kafka.PresenceTopic != "mavlink.router.presence.events" || got.Kafka.GroupID != "mavlink-device-router-test" {
+		t.Fatalf("topic=%q presence=%q group=%q", got.Kafka.PolicyTopic, got.Kafka.PresenceTopic, got.Kafka.GroupID)
 	}
 }
 

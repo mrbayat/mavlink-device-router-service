@@ -11,9 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"mavlink-device-router-service/internal/kafka"
 	"mavlink-device-router-service/internal/policy"
 	"mavlink-device-router-service/internal/postgres"
+	"mavlink-device-router-service/internal/presence"
 	"mavlink-device-router-service/internal/redis"
 )
 
@@ -29,8 +32,6 @@ func Run(stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	r := New(cert, pool, WithLog(stderr))
-	defer r.Close()
 
 	rd, err := openRedis(settings.Redis)
 	if err != nil {
@@ -46,10 +47,35 @@ func Run(stderr io.Writer) int {
 	}
 	defer pg.Close()
 
+	kc, err := kafka.Open(settings.Kafka.Brokers, settings.Kafka.DialTimeout, settings.Kafka.Username, settings.Kafka.Password)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer kc.Close()
+	fmt.Fprintf(stderr, "kafka connected brokers=%d\n", kc.BrokerCount())
+
+	prod, err := kc.NewSyncProducer()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	routerInstanceID := uuid.NewString()
+	presencePub := presence.NewKafkaPublisher(settings.Kafka.PresenceTopic, prod, stderr)
+	presenceSvc := presence.New(presence.Config{
+		RouterInstanceID: routerInstanceID,
+		Store:            presence.NewRedisStore(rd),
+		Publisher:        presencePub,
+		Log:              stderr,
+	})
+	presenceSvc.Start()
+	defer presenceSvc.Shutdown(context.Background())
+	fmt.Fprintf(stderr, "presence enabled router_instance_id=%s topic=%s\n", routerInstanceID, settings.Kafka.PresenceTopic)
+
+	r := New(cert, pool, WithLog(stderr), WithPresence(presenceSvc))
+	defer r.Close()
+
 	store := postgres.NewStore(pg)
 	rec, ok, err := store.Load(context.Background())
 	if err != nil {
-		// Legacy {identities,grants} rows fail ParseSnapshot; clear the row or republish.
 		return fail(stderr, fmt.Errorf("postgres policy load: %w", err))
 	}
 	if !ok {
@@ -65,13 +91,6 @@ func Run(stderr io.Writer) int {
 		logPolicySnapshot(stderr, "postgres", rec.Revision, rec.Snapshot)
 	}
 
-	kc, err := kafka.Open(settings.Kafka.Brokers, settings.Kafka.DialTimeout, settings.Kafka.Username, settings.Kafka.Password)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	defer kc.Close()
-	fmt.Fprintf(stderr, "kafka connected brokers=%d\n", kc.BrokerCount())
-
 	cons, err := kc.Consume(settings.Kafka.PolicyTopic, settings.Kafka.GroupID, func(ctx context.Context, value []byte) error {
 		return applyKafkaPolicy(ctx, r, store, stderr, value)
 	}, stderr)
@@ -85,7 +104,11 @@ func Run(stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	return runUntilSignal(stderr, r.Stats)
+	code := runUntilSignal(stderr, r.Stats)
+	// Emit router_shutdown while presence sessions are still active, before closing conns.
+	fmt.Fprintln(stderr, "presence shutdown")
+	presenceSvc.Shutdown(context.Background())
+	return code
 }
 
 func openPostgres(s PostgresSettings) (*postgres.Pool, error) {

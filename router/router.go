@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 
+	"mavlink-device-router-service/internal/presence"
 	"mavlink-device-router-service/mtls"
 	"mavlink-device-router-service/tunnel"
 )
@@ -26,6 +27,7 @@ type Router struct {
 	nextSess uint32
 	drops    uint64
 	log      logger
+	presence presence.Hook
 }
 
 type session struct {
@@ -175,14 +177,24 @@ func (r *Router) handle(conn net.Conn) {
 		return
 	}
 	rd := tunnel.NewReader(conn)
-	ident, ok := r.readHello(rd, fp)
+	ident, ok, knownInPolicy := r.readHello(rd, fp)
 	if !ok {
 		return
 	}
 
 	ep := newEndpoint(ident, conn)
+	// Presence supersede must run before attach closes the prior conn; otherwise the
+	// old handle defer emits detach and Connected never sees the previous session.
+	if knownInPolicy && r.presence != nil {
+		ep.presenceSessionID = r.presence.Connected(ident.Role, ident.ID)
+	}
 	r.attach(ep)
-	defer r.detach(ep)
+	defer func() {
+		r.detach(ep)
+		if ep.presenceSessionID != "" && r.presence != nil {
+			r.presence.Disconnected(ep.presenceSessionID, presence.ReasonDetach)
+		}
+	}()
 
 	for {
 		msg, err := rd.ReadMessage()
@@ -220,29 +232,29 @@ func (r *Router) lookupPeer(conn net.Conn) (string, bool) {
 	return fp, ok
 }
 
-func (r *Router) readHello(rd *tunnel.Reader, fp string) (mtls.Identity, bool) {
+func (r *Router) readHello(rd *tunnel.Reader, fp string) (mtls.Identity, bool, bool) {
 	msg, err := rd.ReadMessage()
 	if err != nil {
-		return mtls.Identity{}, false
+		return mtls.Identity{}, false, false
 	}
 	hello, ok := msg.(tunnel.Hello)
 	if !ok || hello.ID == "" {
-		return mtls.Identity{}, false
+		return mtls.Identity{}, false, false
 	}
 	role := roleOf(hello.Role)
 	if role == "" {
-		return mtls.Identity{}, false
+		return mtls.Identity{}, false, false
 	}
 
 	policy := r.currentPolicy()
 	if policy == nil {
-		return mtls.Identity{ID: hello.ID, Role: role, Fingerprint: fp}, true
+		return mtls.Identity{ID: hello.ID, Role: role, Fingerprint: fp}, true, false
 	}
 	got, ok := policy.Idents[fp]
 	if !ok || !helloMatches(hello, got) {
-		return mtls.Identity{}, false
+		return mtls.Identity{}, false, false
 	}
-	return got, true
+	return got, true, true
 }
 
 func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
@@ -250,11 +262,20 @@ func (r *Router) dispatch(ep *endpoint, msg tunnel.Message) {
 	case tunnel.OpenSession:
 		r.openSession(ep, m.DMLinkID)
 	case tunnel.Data:
+		r.touchPresence(ep)
 		r.forward(ep, m)
 	case tunnel.Health:
+		r.touchPresence(ep)
 		// Echo so agents can keep the dead-peer timer alive without a GCS session.
 		_ = ep.write(tunnel.Health{})
 	}
+}
+
+func (r *Router) touchPresence(ep *endpoint) {
+	if r.presence == nil || ep.presenceSessionID == "" {
+		return
+	}
+	r.presence.Touch(ep.presenceSessionID)
 }
 
 func (r *Router) openSession(ep *endpoint, dmLinkID string) {

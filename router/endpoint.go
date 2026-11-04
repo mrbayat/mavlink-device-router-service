@@ -9,9 +9,10 @@ import (
 )
 
 type endpoint struct {
-	ident mtls.Identity
-	conn  net.Conn
-	wmu   sync.Mutex
+	ident             mtls.Identity
+	conn              net.Conn
+	wmu               sync.Mutex
+	presenceSessionID string // UUID presence session; not the tunnel uint32 session
 }
 
 func newEndpoint(ident mtls.Identity, conn net.Conn) *endpoint {

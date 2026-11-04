@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"mavlink-device-router-service/internal/presence"
 )
 
 type logger struct {
@@ -15,6 +17,11 @@ type logger struct {
 // WithLog sets the event writer. Without it the router stays silent.
 func WithLog(w io.Writer) Option {
 	return func(r *Router) { r.log.w = w }
+}
+
+// WithPresence attaches the presence hook used after policy-validated HELLO.
+func WithPresence(p presence.Hook) Option {
+	return func(r *Router) { r.presence = p }
 }
 
 func (l *logger) event(kv ...string) {

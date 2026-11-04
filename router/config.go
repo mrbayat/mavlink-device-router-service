@@ -32,10 +32,11 @@ type rawSettings struct {
 }
 
 type rawKafka struct {
-	Enabled     bool   `yaml:"enabled"`
-	DialTimeout string `yaml:"dial_timeout"`
-	PolicyTopic string `yaml:"policy_topic"`
-	GroupID     string `yaml:"group_id"`
+	Enabled       bool   `yaml:"enabled"`
+	DialTimeout   string `yaml:"dial_timeout"`
+	PolicyTopic   string `yaml:"policy_topic"`
+	PresenceTopic string `yaml:"presence_topic"`
+	GroupID       string `yaml:"group_id"`
 }
 
 type rawPostgres struct {
@@ -121,15 +122,16 @@ type PostgresSettings struct {
 	ApplicationName   string
 }
 
-// KafkaSettings is broker reachability and the policy consumer. Secrets come from the environment.
+// KafkaSettings is broker reachability, the policy consumer, and presence publish. Secrets come from the environment.
 type KafkaSettings struct {
-	Enabled     bool
-	DialTimeout time.Duration
-	Brokers     []string
-	Username    string
-	Password    string
-	PolicyTopic string
-	GroupID     string
+	Enabled       bool
+	DialTimeout   time.Duration
+	Brokers       []string
+	Username      string
+	Password      string
+	PolicyTopic   string
+	PresenceTopic string
+	GroupID       string
 }
 
 // File is the in-memory policy: identities plus grants from the same reload.
@@ -242,8 +244,9 @@ func parseKafka(raw *rawKafka) (KafkaSettings, error) {
 		return KafkaSettings{}, ErrInvalidConfig
 	}
 	topic := strings.TrimSpace(raw.PolicyTopic)
+	presenceTopic := strings.TrimSpace(raw.PresenceTopic)
 	groupID := strings.TrimSpace(raw.GroupID)
-	if topic == "" || groupID == "" {
+	if topic == "" || presenceTopic == "" || groupID == "" {
 		return KafkaSettings{}, ErrInvalidConfig
 	}
 	brokers, err := parseBrokers(os.Getenv("KAFKA_BROKERS"))
@@ -251,13 +254,14 @@ func parseKafka(raw *rawKafka) (KafkaSettings, error) {
 		return KafkaSettings{}, err
 	}
 	return KafkaSettings{
-		Enabled:     true,
-		DialTimeout: d,
-		Brokers:     brokers,
-		Username:    os.Getenv("KAFKA_USERNAME"),
-		Password:    os.Getenv("KAFKA_PASSWORD"),
-		PolicyTopic: topic,
-		GroupID:     groupID,
+		Enabled:       true,
+		DialTimeout:   d,
+		Brokers:       brokers,
+		Username:      os.Getenv("KAFKA_USERNAME"),
+		Password:      os.Getenv("KAFKA_PASSWORD"),
+		PolicyTopic:   topic,
+		PresenceTopic: presenceTopic,
+		GroupID:       groupID,
 	}, nil
 }
 

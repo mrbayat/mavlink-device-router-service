@@ -31,6 +31,9 @@ func Open(brokers []string, timeout time.Duration, username, password string) (*
 	sc.Net.WriteTimeout = timeout
 	sc.Version = sarama.V2_8_0_0
 	sc.Metadata.AllowAutoTopicCreation = false
+	sc.Producer.Return.Successes = true
+	sc.Producer.RequiredAcks = sarama.WaitForAll
+	sc.Producer.Retry.Max = 5
 	sc.Consumer.Return.Errors = true
 	sc.Consumer.Offsets.Initial = sarama.OffsetOldest
 	sc.Consumer.Group.Rebalance.GroupStrategies = []sarama.BalanceStrategy{sarama.NewBalanceStrategyRange()}
@@ -50,6 +53,14 @@ func Open(brokers []string, timeout time.Duration, username, password string) (*
 		return nil, errors.New("kafka: no reachable brokers")
 	}
 	return &Client{inner: c}, nil
+}
+
+// NewSyncProducer builds a SyncProducer on the shared client for presence events.
+func (c *Client) NewSyncProducer() (sarama.SyncProducer, error) {
+	if c == nil || c.inner == nil {
+		return nil, errors.New("kafka: closed client")
+	}
+	return sarama.NewSyncProducerFromClient(c.inner)
 }
 
 // BrokerCount is the number of brokers in the current metadata.
