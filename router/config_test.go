@@ -41,6 +41,9 @@ redis:
   write_timeout: 3s
   pool_size: 10
   max_retries: 3
+  keys:
+    presence_session_prefix: "presence:"
+    presence_router_prefix: "presence:router:"
 `
 
 func setPostgresEnv(t *testing.T) {
@@ -333,10 +336,12 @@ key_file: server.key
 	t.Setenv("REDIS_PORT", "6379")
 	t.Setenv("REDIS_DB", "0")
 	t.Setenv("REDIS_PASSWORD", "")
+	keys := "\n  keys:\n    presence_session_prefix: \"presence:\"\n    presence_router_prefix: \"presence:router:\"\n"
 	for i, extra := range []string{
-		"redis:\n  enabled: true\n  dial_timeout: 0s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: 3\n",
-		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 0\n  max_retries: 3\n",
-		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: -1\n",
+		"redis:\n  enabled: true\n  dial_timeout: 0s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: 3" + keys,
+		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 0\n  max_retries: 3" + keys,
+		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: -1" + keys,
+		"redis:\n  enabled: true\n  dial_timeout: 5s\n  read_timeout: 3s\n  write_timeout: 3s\n  pool_size: 10\n  max_retries: 3\n",
 	} {
 		if _, err := parseSettings([]byte(base + extra)); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("invalid redis case %d err=%v", i, err)
@@ -369,6 +374,9 @@ key_file: server.key
 	}
 	if got.Redis.Password != "secret" || got.Redis.PoolSize != 10 || got.Redis.MaxRetries != 3 {
 		t.Fatalf("redis=%+v", got.Redis)
+	}
+	if got.Redis.PresenceSessionPrefix != "presence:" || got.Redis.PresenceRouterPrefix != "presence:router:" {
+		t.Fatalf("redis keys=%+v", got.Redis)
 	}
 }
 

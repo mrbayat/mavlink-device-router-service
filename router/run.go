@@ -62,7 +62,10 @@ func Run(stderr io.Writer) int {
 	presencePub := presence.NewKafkaPublisher(settings.Kafka.PresenceTopic, prod, stderr)
 	presenceSvc := presence.New(presence.Config{
 		RouterInstanceID: routerInstanceID,
-		Store:            presence.NewRedisStore(rd),
+		Store: presence.NewRedisStore(rd, presence.KeyPrefixes{
+			Session: settings.Redis.PresenceSessionPrefix,
+			Router:  settings.Redis.PresenceRouterPrefix,
+		}),
 		Publisher:        presencePub,
 		Log:              stderr,
 	})

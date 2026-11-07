@@ -17,6 +17,9 @@ redis:
   write_timeout: 3s
   pool_size: 10
   max_retries: 3
+  keys:
+    presence_session_prefix: "presence:"
+    presence_router_prefix: "presence:router:"
 postgres:
   enabled: true
   database: mavlink_device_router

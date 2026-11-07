@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -30,22 +31,34 @@ type redisValue struct {
 	LastActivityAt   string `json:"last_activity_at"`
 }
 
+// KeyPrefixes are Redis key prefixes from router YAML.
+type KeyPrefixes struct {
+	Session string
+	Router  string
+}
+
 // RedisStore writes presence keys on the shared Redis client.
 type RedisStore struct {
-	client *goredis.Client
+	client         *goredis.Client
+	sessionPrefix  string
+	routerPrefix   string
 }
 
-// NewRedisStore uses the process Redis client.
-func NewRedisStore(c *redis.Client) *RedisStore {
-	return &RedisStore{client: c.Underlying()}
+// NewRedisStore uses the process Redis client and configured key prefixes.
+func NewRedisStore(c *redis.Client, keys KeyPrefixes) *RedisStore {
+	return &RedisStore{
+		client:        c.Underlying(),
+		sessionPrefix: strings.TrimSpace(keys.Session),
+		routerPrefix:  strings.TrimSpace(keys.Router),
+	}
 }
 
-func sessionKey(endpointType, endpointID, sessionID string) string {
-	return fmt.Sprintf("presence:%s:%s:%s", endpointType, endpointID, sessionID)
+func (s *RedisStore) sessionKey(endpointType, endpointID, sessionID string) string {
+	return fmt.Sprintf("%s%s:%s:%s", s.sessionPrefix, endpointType, endpointID, sessionID)
 }
 
-func routerKey(routerInstanceID string) string {
-	return "presence:router:" + routerInstanceID
+func (s *RedisStore) routerKey(routerInstanceID string) string {
+	return s.routerPrefix + routerInstanceID
 }
 
 func (s *RedisStore) Put(ctx context.Context, endpointType, endpointID, sessionID, routerInstanceID string, lastActivity time.Time) error {
@@ -68,21 +81,21 @@ func (s *RedisStore) setSession(ctx context.Context, endpointType, endpointID, s
 	if err != nil {
 		return err
 	}
-	return s.client.Set(ctx, sessionKey(endpointType, endpointID, sessionID), raw, sessionTTL).Err()
+	return s.client.Set(ctx, s.sessionKey(endpointType, endpointID, sessionID), raw, sessionTTL).Err()
 }
 
 func (s *RedisStore) Delete(ctx context.Context, endpointType, endpointID, sessionID string) error {
 	if s == nil || s.client == nil {
 		return nil
 	}
-	return s.client.Del(ctx, sessionKey(endpointType, endpointID, sessionID)).Err()
+	return s.client.Del(ctx, s.sessionKey(endpointType, endpointID, sessionID)).Err()
 }
 
 func (s *RedisStore) RefreshRouter(ctx context.Context, routerInstanceID string) error {
 	if s == nil || s.client == nil {
 		return nil
 	}
-	return s.client.Set(ctx, routerKey(routerInstanceID), routerInstanceID, routerTTL).Err()
+	return s.client.Set(ctx, s.routerKey(routerInstanceID), routerInstanceID, routerTTL).Err()
 }
 
 // NopStore ignores all Redis operations.

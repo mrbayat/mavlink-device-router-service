@@ -53,12 +53,18 @@ type rawPostgres struct {
 }
 
 type rawRedis struct {
-	Enabled      bool   `yaml:"enabled"`
-	DialTimeout  string `yaml:"dial_timeout"`
-	ReadTimeout  string `yaml:"read_timeout"`
-	WriteTimeout string `yaml:"write_timeout"`
-	PoolSize     int    `yaml:"pool_size"`
-	MaxRetries   int    `yaml:"max_retries"`
+	Enabled      bool          `yaml:"enabled"`
+	DialTimeout  string        `yaml:"dial_timeout"`
+	ReadTimeout  string        `yaml:"read_timeout"`
+	WriteTimeout string        `yaml:"write_timeout"`
+	PoolSize     int           `yaml:"pool_size"`
+	MaxRetries   int           `yaml:"max_retries"`
+	Keys         *rawRedisKeys `yaml:"keys"`
+}
+
+type rawRedisKeys struct {
+	PresenceSessionPrefix string `yaml:"presence_session_prefix"`
+	PresenceRouterPrefix  string `yaml:"presence_router_prefix"`
 }
 
 type rawGrants struct {
@@ -92,16 +98,18 @@ type Settings struct {
 
 // RedisSettings is pool and timeout tuning. Address and password come from the environment.
 type RedisSettings struct {
-	Enabled      bool
-	Host         string
-	Port         string
-	DB           int
-	Password     string
-	DialTimeout  time.Duration
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	PoolSize     int
-	MaxRetries   int
+	Enabled               bool
+	Host                  string
+	Port                  string
+	DB                    int
+	Password              string
+	DialTimeout           time.Duration
+	ReadTimeout           time.Duration
+	WriteTimeout          time.Duration
+	PoolSize              int
+	MaxRetries            int
+	PresenceSessionPrefix string
+	PresenceRouterPrefix  string
 }
 
 // PostgresSettings is the Router's own pool. Secrets come from the environment.
@@ -352,17 +360,27 @@ func parseRedis(raw *rawRedis) (RedisSettings, error) {
 	if err != nil || db < 0 {
 		return RedisSettings{}, ErrInvalidConfig
 	}
+	if raw.Keys == nil {
+		return RedisSettings{}, ErrInvalidConfig
+	}
+	sessionPrefix := strings.TrimSpace(raw.Keys.PresenceSessionPrefix)
+	routerPrefix := strings.TrimSpace(raw.Keys.PresenceRouterPrefix)
+	if sessionPrefix == "" || routerPrefix == "" {
+		return RedisSettings{}, ErrInvalidConfig
+	}
 	return RedisSettings{
-		Enabled:      true,
-		Host:         host,
-		Port:         port,
-		DB:           db,
-		Password:     os.Getenv("REDIS_PASSWORD"),
-		DialTimeout:  dial,
-		ReadTimeout:  read,
-		WriteTimeout: write,
-		PoolSize:     raw.PoolSize,
-		MaxRetries:   raw.MaxRetries,
+		Enabled:               true,
+		Host:                  host,
+		Port:                  port,
+		DB:                    db,
+		Password:              os.Getenv("REDIS_PASSWORD"),
+		DialTimeout:           dial,
+		ReadTimeout:           read,
+		WriteTimeout:          write,
+		PoolSize:              raw.PoolSize,
+		MaxRetries:            raw.MaxRetries,
+		PresenceSessionPrefix: sessionPrefix,
+		PresenceRouterPrefix:  routerPrefix,
 	}, nil
 }
 
