@@ -3,6 +3,8 @@ package router
 import (
 	"net"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"mavlink-device-router-service/mtls"
 	"mavlink-device-router-service/tunnel"
@@ -12,11 +14,14 @@ type endpoint struct {
 	ident             mtls.Identity
 	conn              net.Conn
 	wmu               sync.Mutex
-	presenceSessionID string // UUID presence session; not the tunnel uint32 session
+	presenceSessionID string       // UUID presence session; not the tunnel uint32 session
+	lastSeen          atomic.Int64 // unix nanoseconds of the last message read
 }
 
 func newEndpoint(ident mtls.Identity, conn net.Conn) *endpoint {
-	return &endpoint{ident: ident, conn: conn}
+	ep := &endpoint{ident: ident, conn: conn}
+	ep.lastSeen.Store(time.Now().UnixNano())
+	return ep
 }
 
 func (ep *endpoint) deny(reason tunnel.DenyReason) {

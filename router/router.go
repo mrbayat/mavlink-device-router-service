@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"net"
 	"sync"
+	"time"
 
 	"mavlink-device-router-service/internal/presence"
 	"mavlink-device-router-service/mtls"
@@ -16,18 +17,19 @@ import (
 type Router struct {
 	tls *tls.Config
 
-	mu       sync.Mutex
-	policy   *File
-	ln       net.Listener
-	conns    map[string]*endpoint
-	byFP     map[string]*endpoint
-	sessions map[uint32]*session
-	byDMLink map[string]uint32
-	byGCS    map[string]uint32
-	nextSess uint32
-	drops    uint64
-	log      logger
-	presence presence.Hook
+	mu        sync.Mutex
+	policy    *File
+	ln        net.Listener
+	conns     map[string]*endpoint
+	byFP      map[string]*endpoint
+	sessions  map[uint32]*session
+	byDMLink  map[string]uint32
+	byGCS     map[string]uint32
+	takeovers map[string]*takeovers
+	nextSess  uint32
+	drops     uint64
+	log       logger
+	presence  presence.Hook
 }
 
 type session struct {
@@ -48,11 +50,12 @@ func New(cert tls.Certificate, clientCAs *x509.CertPool, opts ...Option) *Router
 			ClientAuth:   tls.RequireAndVerifyClientCert,
 			ClientCAs:    clientCAs,
 		},
-		conns:    make(map[string]*endpoint),
-		byFP:     make(map[string]*endpoint),
-		sessions: make(map[uint32]*session),
-		byDMLink: make(map[string]uint32),
-		byGCS:    make(map[string]uint32),
+		conns:     make(map[string]*endpoint),
+		byFP:      make(map[string]*endpoint),
+		sessions:  make(map[uint32]*session),
+		byDMLink:  make(map[string]uint32),
+		byGCS:     make(map[string]uint32),
+		takeovers: make(map[string]*takeovers),
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -201,6 +204,7 @@ func (r *Router) handle(conn net.Conn) {
 		if err != nil {
 			return
 		}
+		ep.lastSeen.Store(time.Now().UnixNano())
 		r.dispatch(ep, msg)
 	}
 }
@@ -360,10 +364,12 @@ func (r *Router) attach(ep *endpoint) {
 	var notices []closeNotice
 	r.mu.Lock()
 	if old := r.byFP[ep.ident.Fingerprint]; old != nil && old != ep {
+		r.noteTakeoverLocked(old, time.Now())
 		notices = append(notices, r.dropConnLocked(old)...)
 		olds = append(olds, old)
 	}
 	if old := r.conns[ep.ident.ID]; old != nil && old != ep {
+		r.noteTakeoverLocked(old, time.Now())
 		notices = append(notices, r.dropConnLocked(old)...)
 		olds = append(olds, old)
 	}
