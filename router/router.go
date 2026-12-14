@@ -30,6 +30,8 @@ type Router struct {
 	drops     uint64
 	log       logger
 	presence  presence.Hook
+
+	writeTimeout time.Duration
 }
 
 type session struct {
@@ -56,6 +58,8 @@ func New(cert tls.Certificate, clientCAs *x509.CertPool, opts ...Option) *Router
 		byDMLink:  make(map[string]uint32),
 		byGCS:     make(map[string]uint32),
 		takeovers: make(map[string]*takeovers),
+
+		writeTimeout: defaultWriteTimeout,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -185,7 +189,7 @@ func (r *Router) handle(conn net.Conn) {
 		return
 	}
 
-	ep := newEndpoint(ident, conn)
+	ep := newEndpoint(ident, conn, r.writeTimeout)
 	// Presence supersede must run before attach closes the prior conn; otherwise the
 	// old handle defer emits detach and Connected never sees the previous session.
 	if knownInPolicy && r.presence != nil {
